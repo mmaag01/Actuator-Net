@@ -2,6 +2,7 @@ import pandas as pd
 import numpy as np
 from pathlib import Path
 import glob
+import config
 
 class ImportData:
     def __init__(self,
@@ -28,6 +29,23 @@ class ImportData:
 
         self.combined = []
 
+    @staticmethod
+    def drop_tail(df: pd.DataFrame) -> pd.DataFrame:
+        t_max = df['t'].iloc[-1]
+        trail = df[df['t'] == t_max].index
+        if len(trail) > 0:
+            return df.drop(trail[1:])
+        return df
+        t_diff = df['t'].diff()
+        live = t_diff > 0
+        if not live.any():
+            return df
+        last_live_idx = live[live].index[-1]
+        n_dropped = len(df) - df.index.get_loc(last_live_idx) - 1
+        if n_dropped > 0:
+            print(f"  Dropped {n_dropped} frozen tail rows (t frozen at {df['t'].iloc[-1]:.4f})")
+        return df.loc[:last_live_idx]
+
     def importMain(self, types = None):
         self.main_dataset = []
         if types is None: types = self.main_types
@@ -42,13 +60,15 @@ class ImportData:
             for i, file in enumerate(file_list):
                 df = pd.read_csv(file, usecols=self.cols)
                 assert len(df.columns.tolist()) == len(self.cols), f"{Path(file).stem}: expected columns {self.cols}, got {df.columns.tolist()}."
+                df = self.drop_tail(df)
                 df = self.convertUnits(df)
                 df['category'] = 'main'
                 df['dataset_id'] = i  # Track which dataset each row came from
                 df['file_name'] = Path(file).stem  # Store filename
                 df['type'] = type # Store input type
                 if type == 'PLC_0.25-25':
-                    df = df.drop(df[df['velDes'] > 67000].index)
+                    print("25 Hz LogChirp Located")
+                #    df = df.drop(df[df['velDes'] > config.PLC_MAXVEL].index)
 
                 self.main_dataset.append(df)
                 #print(f"Loaded File Main/{type}/{Path(file).name}: {len(df)} rows")
@@ -69,6 +89,7 @@ class ImportData:
             for i, file in enumerate(file_list):
                 df = pd.read_csv(file)
                 assert len(df.columns.tolist()) == len(self.cols), f"{Path(file).stem}: expected columns {self.cols}, got {df.columns.tolist()}."
+                df = self.drop_tail(df)
                 df = self.convertUnits(df)
                 df['category'] = 'crashes'
                 df['dataset_id'] = i  # Track which dataset each row came from
@@ -92,6 +113,7 @@ class ImportData:
             for i, file in enumerate(file_list):
                 df = pd.read_csv(file, usecols=self.cols)
                 assert len(df.columns.tolist()) == len(self.cols), f"{Path(file).stem}: expected columns {self.cols}, got {df.columns.tolist()}."
+                df = self.drop_tail(df)
                 df = self.convertUnits(df)
                 df['category'] = 'other'
                 df['dataset_id'] = i  # Track which dataset each row came from

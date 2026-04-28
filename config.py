@@ -5,6 +5,7 @@ DATA_PATH      = PROJECT_ROOT / "Data"
 CHECKPOINT_DIR = PROJECT_ROOT / "checkpoints"
 RESULTS_DIR    = PROJECT_ROOT / "results"
 
+
 # ── Data categories ──────────────────────────────────────────────────────────
 USE_MAIN    = True
 USE_CRASHES = False
@@ -18,7 +19,8 @@ USE_tStep_CmdErrs   = False
 USE_Misc            = False
 ZERO_OFFSET         = False
 
-UNITS={'time':'s', 'torque':'Nm', 'velocity':'rad/s', 
+PLC_MAXVEL          = 0.5*124 * 1000.0
+UNITS = {'time':'s', 'torque':'Nm', 'velocity':'rad/s', 
                'position':'rad', 'current':'mA'}
 
 # ── Features ─────────────────────────────────────────────────────────────────
@@ -50,7 +52,8 @@ N_FEATURES  = (len(FEATURE_COLS)
                - int(not INCLUDE_t))
 
 # ── Feature Scaling ───────────────────────────────────────────────────────────
-SCALER_TYPE = 'power'  # Options: 'standard', 'minmax', 'robust', 'quantile', 'power', 'polynomial'
+SCALER_TYPE     = 'standard'  # Options: 'standard', 'minmax', 'robust', 'quantile', 'power', 'polynomial'
+FIT_NEW_SCALERS = True
 
 # Polynomial feature expansion (used when SCALER_TYPE = 'polynomial')
 POLY_DEGREE = 2                # Degree of polynomial features (2 = quadratic)
@@ -75,8 +78,9 @@ MLP_HIDDEN_SIZE = 32
 MLP_N_LAYERS    = 3 # try
 
 # ── GRU hyperparameters ───────────────────────────────────────────────────────
-GRU_HIDDEN_SIZE = 64
-GRU_N_LAYERS    = 4
+# v.1 64,4,0.0
+GRU_HIDDEN_SIZE = 32
+GRU_N_LAYERS    = 3
 GRU_DROPOUT     = 0.0
 
 # ── Wiener-Hammerstein (dynoNet) hyperparameters ─────────────────────────────
@@ -99,7 +103,6 @@ WEIGHT_DECAY     = 0.0
 RESIDUAL_TARGET  = False  # predict torAct-torEst; reconstruct at inference with +torEst
 
 # ── Data split ────────────────────────────────────────────────────────────────
-FIT_NEW_SCALERS = True
 TRAIN_RATIO = 0.70
 VAL_RATIO   = 0.15
 # TEST_RATIO  = 1 - TRAIN_RATIO - VAL_RATIO = 0.15  (implied)

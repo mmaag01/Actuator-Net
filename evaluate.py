@@ -347,7 +347,7 @@ def _append_evaluations_md(model: str, hyperparams: str, epoch_str: str, val_mse
     blank = (10-len(model))*" "
 
     row = (
-        f"| {date_str} | {model}{blank} | {rmse} | {mae} | {maxerr} "
+        f"| {date_str} | {model}{blank} | {rmse}  | {mae} |  {maxerr} "
         f"| {epoch_str}  | {val_mse_str} "
         f"| {config.USE_MAIN}/{config.USE_CRASHES}/{config.USE_OTHER}   "
         f"| {config.USE_tStep}/{config.USE_TMS}/{config.USE_PMS}/{config.USE_PLC} "
@@ -372,6 +372,78 @@ def _append_evaluations_md(model: str, hyperparams: str, epoch_str: str, val_mse
     print(f"Results appended to {_MD_PATH}")
 
 
+# ── Public evaluation functions ───────────────────────────────────────────────
+
+def evaluate_single(model_type: str, device: torch.device, test_loader, scaler_y) -> None:
+    config.RESULTS_DIR.mkdir(exist_ok=True)
+    model, best_epoch, best_val, ckpt_cfg = load_checkpoint(model_type, device)
+    print(f"Loaded {model_type.upper()} checkpoint (epoch {best_epoch}, val MSE {best_val:.6f})")
+
+    print("Running inference …")
+    y_pred_sc, y_true_sc = run_inference(model, test_loader, device)
+    y_pred = _inverse(scaler_y, y_pred_sc)
+    y_true = _inverse(scaler_y, y_true_sc)
+
+    metrics = compute_metrics(y_true, y_pred)
+    _print_metrics_table({model_type.upper(): metrics})
+    _save_metrics_csv(
+        config.RESULTS_DIR / f"metrics_{model_type}.csv",
+        {model_type.upper(): metrics},
+    )
+    plot_timeseries(y_true, y_pred,
+                    save_path=config.RESULTS_DIR / f"timeseries_{model_type}.png")
+    plot_error_hist(y_true, y_pred,
+                    save_path=config.RESULTS_DIR / f"error_hist_{model_type}.png")
+    _append_evaluations_md(
+        model=model_type.upper(),
+        hyperparams=_format_hyperparams(model_type, ckpt_cfg),
+        epoch_str=str(best_epoch),
+        val_mse_str=f"{best_val:.6f}",
+        metrics=metrics,
+    )
+
+
+def evaluate_ensemble(model_names: list[str], device: torch.device, test_loader, scaler_y) -> None:
+    config.RESULTS_DIR.mkdir(exist_ok=True)
+    models: dict[str, torch.nn.Module] = {}
+    ckpt_cfgs: dict[str, dict] = {}
+    for name in model_names:
+        m, epoch, val, cfg = load_checkpoint(name, device)
+        models[name] = m
+        ckpt_cfgs[name] = {**cfg, "_epoch": epoch, "_val_mse": val}
+        print(f"Loaded {name.upper()} checkpoint (epoch {epoch}, val MSE {val:.6f})")
+
+    print("Running inference …")
+    scaled_preds: dict[str, np.ndarray] = {}
+    y_true_sc = None
+    for name, m in models.items():
+        p, y_true_sc = run_inference(m, test_loader, device)
+        scaled_preds[name] = p
+    y_ens_sc = np.mean(list(scaled_preds.values()), axis=0)
+
+    y_true = _inverse(scaler_y, y_true_sc)
+    preds  = {name: _inverse(scaler_y, p) for name, p in scaled_preds.items()}
+    y_ens  = _inverse(scaler_y, y_ens_sc)
+
+    rows = {name.upper(): compute_metrics(y_true, p) for name, p in preds.items()}
+    rows["Ensemble"] = compute_metrics(y_true, y_ens)
+    _print_metrics_table(rows)
+
+    suffix = "_".join(model_names)
+    _save_metrics_csv(config.RESULTS_DIR / f"metrics_ensemble_{suffix}.csv", rows)
+    plot_timeseries_ensemble(y_true, preds, y_ens,
+                             save_path=config.RESULTS_DIR / f"timeseries_ensemble_{suffix}.png")
+    plot_error_hist_ensemble(y_true, preds, y_ens,
+                             save_path=config.RESULTS_DIR / f"error_hist_ensemble_{suffix}.png")
+    _append_evaluations_md(
+        model="/".join(n.upper() for n in model_names),
+        hyperparams="/".join(f"{n.upper()}({_format_hyperparams(n, ckpt_cfgs[n])})" for n in model_names),
+        epoch_str="--",
+        val_mse_str=8 * "-",
+        metrics=rows["Ensemble"],
+    )
+
+
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 def main():
@@ -382,94 +454,12 @@ def main():
     _, _, test_loader, _, _, feature_names = get_dataloaders(
         save_scalers=False, scaler_X=scaler_X, scaler_y=scaler_y
     )
-    print(f"Loading test data with {feature_names} .…")
-    config.RESULTS_DIR.mkdir(exist_ok=True)
+    print(f"Loading test data with {feature_names} …")
 
     if args.ensemble is not None:
-        # ── Ensemble path ─────────────────────────────────────────────────────
-        model_names = _ensemble_model_names(args.ensemble)
-        models = {}
-        ckpt_cfgs: dict[str, dict] = {}
-        for name in model_names:
-            m, epoch, val, cfg = load_checkpoint(name, device)
-            models[name] = m
-            ckpt_cfgs[name] = cfg
-            ckpt_cfgs[name]["_epoch"]   = epoch
-            ckpt_cfgs[name]["_val_mse"] = val
-            print(f"Loaded {name.upper()} checkpoint (epoch {epoch}, val MSE {val:.6f})")
-
-        print("Running inference …")
-        scaled_preds: dict[str, np.ndarray] = {}
-        y_true_sc = None
-        for name, m in models.items():
-            p, y_true_sc = run_inference(m, test_loader, device)
-            scaled_preds[name] = p
-        y_ens_sc = np.mean(list(scaled_preds.values()), axis=0)
-
-        y_true = _inverse(scaler_y, y_true_sc)
-        preds  = {name: _inverse(scaler_y, p) for name, p in scaled_preds.items()}
-        y_ens  = _inverse(scaler_y, y_ens_sc)
-
-        rows = {name.upper(): compute_metrics(y_true, p) for name, p in preds.items()}
-        rows["Ensemble"] = compute_metrics(y_true, y_ens)
-        _print_metrics_table(rows)
-
-        suffix = "_".join(model_names)
-        _save_metrics_csv(config.RESULTS_DIR / f"metrics_ensemble_{suffix}.csv", rows)
-
-        plot_timeseries_ensemble(
-            y_true, preds, y_ens,
-            save_path=config.RESULTS_DIR / f"timeseries_ensemble_{suffix}.png",
-        )
-        plot_error_hist_ensemble(
-            y_true, preds, y_ens,
-            save_path=config.RESULTS_DIR / f"error_hist_ensemble_{suffix}.png",
-        )
-
-        _append_evaluations_md(
-            model  = "/".join(n.upper() for n in model_names),
-            hyperparams  = "/".join(f"{n.upper()}({_format_hyperparams(n, ckpt_cfgs[n])})"for n in model_names),
-            #epoch_str    = "/".join(f"{n.upper()}:{ckpt_cfgs[n]['_epoch']}" for n in model_names),
-            #val_mse_str  = "/".join(f"{n.upper()}:{ckpt_cfgs[n]['_val_mse']:.6f}" for n in model_names),
-            epoch_str    = "--",
-            val_mse_str  = 8*"-",
-            metrics      = rows["Ensemble"],
-        )
-
+        evaluate_ensemble(_ensemble_model_names(args.ensemble), device, test_loader, scaler_y)
     else:
-        # ── Single-model path ─────────────────────────────────────────────────
-        model, best_epoch, best_val, ckpt_cfg = load_checkpoint(args.model, device)
-        print(f"Loaded {args.model.upper()} checkpoint  "
-              f"(epoch {best_epoch}, val MSE {best_val:.6f})")
-
-        print("Running inference …")
-        y_pred_sc, y_true_sc = run_inference(model, test_loader, device)
-        y_pred = _inverse(scaler_y, y_pred_sc)
-        y_true = _inverse(scaler_y, y_true_sc)
-
-        metrics = compute_metrics(y_true, y_pred)
-        _print_metrics_table({args.model.upper(): metrics})
-        _save_metrics_csv(
-            config.RESULTS_DIR / f"metrics_{args.model}.csv",
-            {args.model.upper(): metrics},
-        )
-
-        plot_timeseries(
-            y_true, y_pred,
-            save_path=config.RESULTS_DIR / f"timeseries_{args.model}.png",
-        )
-        plot_error_hist(
-            y_true, y_pred,
-            save_path=config.RESULTS_DIR / f"error_hist_{args.model}.png",
-        )
-
-        _append_evaluations_md(
-            model  = args.model.upper(),
-            hyperparams  = _format_hyperparams(args.model, ckpt_cfg),
-            epoch_str    = str(best_epoch),
-            val_mse_str  = f"{best_val:.6f}",
-            metrics      = metrics,
-        )
+        evaluate_single(args.model, device, test_loader, scaler_y)
 
 
 if __name__ == "__main__":
