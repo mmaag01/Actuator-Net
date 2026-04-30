@@ -11,6 +11,7 @@ import argparse
 import csv
 import time
 
+import joblib
 import numpy as np
 import torch # type: ignore
 import torch.nn as nn # type: ignore
@@ -103,11 +104,12 @@ def save_checkpoint(model, optimizer, epoch, val_loss, model_type, n_features):
     config.CHECKPOINT_DIR.mkdir(exist_ok=True)
     if model_type == "wh":
         model_config = {
-            "seq_len":    config.SEQ_LEN,
-            "n_features": n_features,
-            "n_channels": config.WH_CHANNELS,
-            "mlp_hidden": config.WH_MLP_HIDDEN,
-            "stable":     config.WH_STABLE,
+            "seq_len":     config.SEQ_LEN,
+            "n_features":  n_features,
+            "n_channels":  config.WH_CHANNELS,
+            "mlp_hidden":  config.WH_MLP_HIDDEN,
+            "stable":      config.WH_STABLE,
+            "scaler_type": config.SCALER_TYPE,
         }
     else:
         model_config = {
@@ -115,6 +117,7 @@ def save_checkpoint(model, optimizer, epoch, val_loss, model_type, n_features):
             "n_features":  n_features,
             "hidden_size": config.MLP_HIDDEN_SIZE if model_type == "mlp" else config.GRU_HIDDEN_SIZE,
             "n_layers":    config.MLP_N_LAYERS    if model_type == "mlp" else config.GRU_N_LAYERS,
+            "scaler_type": config.SCALER_TYPE,
         }
     torch.save(
         {
@@ -205,7 +208,7 @@ def main():
     print(f"Scaler : {getattr(config, 'SCALER_TYPE', 'standard').upper()}")
 
     print("Loading and preprocessing data …")
-    train_loader, val_loader, test_loader, _, scaler_y, feature_names = get_dataloaders(
+    train_loader, val_loader, test_loader, scaler_X, scaler_y, feature_names = get_dataloaders(
         batch_size=config.BATCH_SIZE, save_scalers=True
     )
     print(f"Elapsed Time: {(time.perf_counter()-t_start):.3f} s")
@@ -222,6 +225,9 @@ def main():
         print(f"  Training: {model_type.upper()}")
         print(f"{'='*60}\n")
         train_one(model_type, n_features, config.MAX_EPOCHS, train_loader, val_loader, device)
+        joblib.dump(scaler_X, config.CHECKPOINT_DIR / f"scaler_X_{model_type}.pkl")
+        joblib.dump(scaler_y, config.CHECKPOINT_DIR / f"scaler_y_{model_type}.pkl")
+        np.save(config.CHECKPOINT_DIR / f"feature_names_{model_type}.npy", np.array(feature_names))
         print(f"\n--- Auto-evaluating {model_type.upper()} ---")
         evaluate_single(model_type, device, test_loader, scaler_y)
 

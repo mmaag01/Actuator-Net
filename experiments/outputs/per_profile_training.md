@@ -1,38 +1,85 @@
-# Prompt 13 — Per-profile Model Training
+## Per-profile Model Training
 
-## Primary: matched training/test RMSE [Nm]
+> Scalers and model configs loaded from `checkpoints/best_models/`.
+> SEQ_LEN=30  SMOOTH_ACCEL=True
 
-| Profile | v1 MLP | per-profile MLP | Δ MLP | v1 GRU | per-profile GRU | Δ GRU |
-|---------|--------|-----------------|-------|--------|-----------------|-------|
-| PLC | 27.51 | 54.69 | +27.18 | 27.96 | 40.36 | +12.40 |
-| PMS | 8.18 | 8.12 | -0.06 | 8.17 | 7.98 | -0.19 |
-| TMS | 5.86 | 5.23 | -0.62 | 5.29 | 4.47 | -0.82 |
-| tStep | 1.09 | 1.58 | +0.49 | 0.37 | 0.46 | +0.08 |
+### Best-model reference
 
-## Cross-profile generalization (GRU, RMSE [Nm])
+| Arch | Ep. | Best val MSE | Scaler type |
+|------|-----|--------------|-------------|
+| MLP  | 119 | 0.006843     | minmax      |
+| GRU  | 45  | 0.006074     | minmax      |
+| WH   | 16  | 0.008646     | standard    |
+ 
+## Primary: own-profile test RMSE [Nm]
 
-Rows = trained on, columns = tested on. Diagonal = matched.
+| Profile | MLP    | GRU    | WH    |
+|---------|--------|--------|-------|
+| PLC     | 51.334 | 10.484 | 8.822 |
+| PMS     | 3.324  | 2.810  | 3.036 |
+| TMS     | 5.166  | 4.280  | 4.854 |
+| tStep   | 0.333  | 0.242  | 0.565 |
 
-| Trained↓ / Test→ | PLC | PMS | TMS | tStep |
-|---|---|---|---|---|
-| **PLC** | **40.36** | 37.79 | 17.45 | 17.45 |
-| **PMS** | 27.61 | **7.98** | 13.45 | 3.92 |
-| **TMS** | 45.35 | 22.79 | **4.47** | 1.18 |
-| **tStep** | 34.19 | 16.08 | 9.03 | **0.46** |
+## Cross-profile generalization — RMSE [Nm]
 
-## Training dynamics (GRU)
+### MLP
 
-| Profile | Train windows | Best epoch | Best val MSE | val/train ratio |
-|---------|--------------|------------|--------------|-----------------|
-| PLC | 38945 | 16 | 1.013196 | 344.17 |
-| PMS | 46734 | 61 | 0.001977 | 5.56 |
-| TMS | 38945 | 21 | 0.061229 | 5.23 |
-| tStep | 60041 | 19 | 0.001537 | 0.55 |
+Rows = trained on, columns = tested on. Diagonal = own-profile.
 
-## Interpretation
+| Train↓/Test→ | PLC    | PMS    | TMS    | tStep  |
+|--------------|--------|--------|--------|--------|
+| **PLC**      | 51.334 | 29.732 | 37.120 | 12.889 |
+| **PMS**      | 4.136  | 3.324  | 11.742 | 2.804  |
+| **TMS**      | 28.579 | 21.080 | 5.166  | 1.866  |
+| **tStep**    | 40.688 | 29.117 | 11.763 | 0.333  |
 
-**Per-profile training does NOT close the gap (PLC GRU RMSE = 40.36 Nm > 30 Nm): PLC data is intrinsically harder. Pivot to causes (2)–(5).**
+### GRU
 
-- Per-profile PLC GRU closes gap: if RMSE < 5 Nm → cause (1) dominates.
-- Partially closes: 5–30 Nm → dilution real but not full story.
-- Does not close: >30 Nm → PLC data intrinsically harder; causes (2)–(5).
+Rows = trained on, columns = tested on. Diagonal = own-profile.
+
+| Train↓/Test→ | PLC    | PMS    | TMS    | tStep  |
+|--------------|--------|--------|--------|--------|
+| **PLC**      | 10.484 | 6.802  | 8.444  | 2.829  |
+| **PMS**      | 4.856  | 2.810  | 6.253  | 1.896  |
+| **TMS**      | 17.448 | 12.527 | 4.280  | 1.153  |
+| **tStep**    | 33.931 | 19.488 | 10.108 | 0.242  |
+
+### WH
+
+Rows = trained on, columns = tested on. Diagonal = own-profile.
+
+| Train↓/Test→ | PLC    | PMS    | TMS    | tStep  |
+|--------------|--------|--------|--------|--------|
+| **PLC**      | 8.822  | 6.304  | 13.583 | 6.905  |
+| **PMS**      | 3.982  | 3.036  | 14.830 | 2.235  |
+| **TMS**      | 12.210 | 8.102  | 4.854  | 1.975  |
+| **tStep**    | 31.484 | 21.046 | 10.004 | 0.565  |
+
+## Training dynamics
+
+### MLP
+
+| Profile | Train windows | Ep. | Best val MSE | val/train |
+|---------|---------------|-----|--------------|-----------|
+| PLC     | 38075         | 35  | 0.160        | 79.188    |
+| PMS     | 38075         | 23  | 0.010        | 0.330     |
+| TMS     | 38075         | 25  | 0.017        | 0.818     |
+| tStep   | 58819         | 95  | 0.001        | 0.379     |
+
+### GRU
+
+| Profile | Train windows | Ep. | Best val MSE | val/train |
+|---------|---------------|-----|--------------|-----------|
+| PLC     | 38075         | 32  | 0.012        | 16.130    |
+| PMS     | 38075         | 80  | 0.007        | 1.899     |
+| TMS     | 38075         | 41  | 0.014        | 1.945     |
+| tStep   | 58819         | 65  | 0.000        | 0.554     |
+
+### WH
+
+| Profile | Train windows | Ep. | Best val MSE | val/train |
+|---------|---------------|-----|--------------|-----------|
+| PLC     | 38075         | 116 | 0.014        | 25.063    |
+| PMS     | 38075         | 116 | 0.009        | 1.142     |
+| TMS     | 38075         | 58  | 0.016        | 1.331     |
+| tStep   | 58819         | 34  | 0.001        | 0.420     |

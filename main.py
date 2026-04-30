@@ -15,6 +15,7 @@ Use --eval alone for ensemble-only evaluation (no retraining).
 import argparse
 import time
 
+import joblib
 import numpy as np
 import torch
 
@@ -62,30 +63,39 @@ def main():
     torch.manual_seed(config.SEED)
     np.random.seed(config.SEED)
 
-    print("\nLoading and preprocessing data …")
-    t0 = time.perf_counter()
-    train_loader, val_loader, test_loader, _, scaler_y, feature_names = get_dataloaders(
-        batch_size=config.BATCH_SIZE, save_scalers=True
-    )
-    n_features = len(feature_names)
-    print(f"Data loaded in {time.perf_counter() - t0:.2f} s")
-    print(f"Features ({n_features}): {feature_names}\n")
-
     if args.train:
+        print("\nLoading and preprocessing data …")
+        t0 = time.perf_counter()
+        train_loader, val_loader, test_loader, scaler_X, scaler_y, feature_names = get_dataloaders(
+            batch_size=config.BATCH_SIZE, save_scalers=True
+        )
+        n_features = len(feature_names)
+        print(f"Data loaded in {time.perf_counter() - t0:.2f} s")
+        print(f"Features ({n_features}): {feature_names}\n")
+
         for model_type in _parse_models(args.train):
             print(f"\n{'='*60}")
             print(f"  Training: {model_type.upper()}")
             print(f"{'='*60}\n")
             train_one(model_type, n_features, config.MAX_EPOCHS, train_loader, val_loader, device)
+            joblib.dump(scaler_X, config.CHECKPOINT_DIR / f"scaler_X_{model_type}.pkl")
+            joblib.dump(scaler_y, config.CHECKPOINT_DIR / f"scaler_y_{model_type}.pkl")
+            np.save(config.CHECKPOINT_DIR / f"feature_names_{model_type}.npy", np.array(feature_names))
             print(f"\n--- Auto-evaluating {model_type.upper()} ---")
             evaluate_single(model_type, device, test_loader, scaler_y)
 
     if args.eval:
         model_names = _parse_models(args.eval)
-        print(f"\n{'='*60}")
-        print(f"  Ensemble: {' + '.join(m.upper() for m in model_names)}")
-        print(f"{'='*60}\n")
-        evaluate_ensemble(model_names, device, test_loader, scaler_y)
+        if len(model_names) == 1:
+            print(f"\n{'='*60}")
+            print(f"  Evaluating: {model_names[0].upper()}")
+            print(f"{'='*60}\n")
+            evaluate_single(model_names[0], device)
+        else:
+            print(f"\n{'='*60}")
+            print(f"  Ensemble: {' + '.join(m.upper() for m in model_names)}")
+            print(f"{'='*60}\n")
+            evaluate_ensemble(model_names, device)
 
 
 if __name__ == "__main__":

@@ -11,6 +11,8 @@ Usage
 
 import argparse
 import csv
+import json
+import shutil
 import sys
 from datetime import datetime
 
@@ -54,9 +56,20 @@ def get_device() -> torch.device:
 
 # ── Checkpoint loading ────────────────────────────────────────────────────────
 
+def _model_base_dir(model_type: str):
+    """Return the directory to load checkpoint and scalers from.
+
+    Uses checkpoints/best_models/ when the corresponding USE_BEST_<MODEL>
+    flag is True in config, otherwise checkpoints/.
+    """
+    flag = getattr(config, f"USE_BEST_{model_type.upper()}", False)
+    return config.CHECKPOINT_DIR / "best_models" if flag else config.CHECKPOINT_DIR
+
+
 def load_checkpoint(model_type: str, device: torch.device):
     """Load a named checkpoint and reconstruct the model from its saved config."""
-    ckpt_path = config.CHECKPOINT_DIR / f"best_model_{model_type}.pt"
+    base     = _model_base_dir(model_type)
+    ckpt_path = base / f"best_model_{model_type}.pt"
     assert ckpt_path.exists(), (
         f"No checkpoint found at {ckpt_path}. Run: python train.py --model {model_type}"
     )
@@ -89,13 +102,50 @@ def load_checkpoint(model_type: str, device: torch.device):
     return model, ckpt["epoch"], ckpt["val_loss"], cfg
 
 
-def _load_scalers():
-    sx = config.CHECKPOINT_DIR / "scaler_X.pkl"
-    sy = config.CHECKPOINT_DIR / "scaler_y.pkl"
+def _load_model_scalers(model_type: str):
+    """Load per-model scalers.
+
+    Priority:
+    1. Model-specific files (scaler_X_{model_type}.pkl) — always correct.
+    2. Refit from the scaler_type stored in the checkpoint — correct but slow;
+       result is cached to disk so it only runs once.
+    3. Generic fallback (scaler_X.pkl) with a warning — unreliable when models
+       were trained with different scaler types.
+    """
+    base    = _model_base_dir(model_type)
+    sx_path = base / f"scaler_X_{model_type}.pkl"
+    sy_path = base / f"scaler_y_{model_type}.pkl"
+    if sx_path.exists() and sy_path.exists():
+        return joblib.load(sx_path), joblib.load(sy_path)
+
+    ckpt_path = base / f"best_model_{model_type}.pt"
+    if ckpt_path.exists():
+        ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+        scaler_type = ckpt["config"].get("scaler_type")
+        if scaler_type:
+            print(f"  No cached scalers for {model_type} — refitting '{scaler_type}' scaler from data …")
+            _, _, _, scaler_X, scaler_y, _ = get_dataloaders(
+                save_scalers=False, scaler_type=scaler_type
+            )
+            joblib.dump(scaler_X, sx_path)
+            joblib.dump(scaler_y, sy_path)
+            print(f"  Cached to {sx_path.name} / {sy_path.name}")
+            return scaler_X, scaler_y
+
+    sx = base / "scaler_X.pkl"
+    sy = base / "scaler_y.pkl"
     assert sx.exists() and sy.exists(), (
-        "Scalers not found in checkpoints/. Run train.py first."
+        f"No scalers found for {model_type}. Run: python train.py --model {model_type}"
     )
+    print(f"  Warning: using generic scalers for {model_type} — ensemble may be wrong if models use different scaler types.")
     return joblib.load(sx), joblib.load(sy)
+
+
+def _build_test_loader(scaler_X, scaler_y):
+    _, _, test_loader, _, _, _ = get_dataloaders(
+        save_scalers=False, scaler_X=scaler_X, scaler_y=scaler_y
+    )
+    return test_loader
 
 
 # ── Inference ─────────────────────────────────────────────────────────────────
@@ -336,23 +386,28 @@ def _format_hyperparams(model_type: str, cfg: dict) -> str:
         return f"{cfg.get('hidden_size')},{cfg.get('n_layers')}"
     if model_type == "wh":
         return f"{cfg.get('n_channels')},{cfg.get('mlp_hidden')},{config.WH_NA},{cfg.get('stable')}"
-    return (f"{cfg.get('hidden_size')}, {cfg.get('n_layers')}, {config.GRU_DROPOUT}")
+    return (f"{cfg.get('hidden_size')},{cfg.get('n_layers')},{config.GRU_DROPOUT}")
 
 
-def _append_evaluations_md(model: str, hyperparams: str, epoch_str: str, val_mse_str: str, metrics: dict,) -> None:
-    date_str = datetime.now().strftime("%Y-%m-%d %H:%M")[6:]
+def _append_evaluations_md(model: str, hyperparams: str, epoch_str: str, val_mse_str: str, metrics: dict, scaler_type = config.SCALER_TYPE) -> None:
+    month_str = datetime.now().strftime("%m")[1:]
+    day_str = datetime.now().strftime("%d")
+    time_str = datetime.now().strftime("%H:%M")
     rmse   = f"{metrics['RMSE [Nm]']:.4f}"
     mae    = f"{metrics['MAE [Nm]']:.4f}"
     maxerr = f"{metrics['Max Abs Error [Nm]']:.4f}"
-    blank = (10-len(model))*" "
+    model_fill = (10-len(model))*" "
+    scaler_type_fill = (10-len(scaler_type))*" "
+    hyperparams_fill = (35-len(hyperparams))*" "
+    epoch_fill = (3-len(epoch_str))*" "
 
     row = (
-        f"| {date_str} | {model}{blank} | {rmse}  | {mae} |  {maxerr} "
-        f"| {epoch_str}  | {val_mse_str} "
+        f"| {day_str}/{month_str} {time_str} | {model}{model_fill} | {rmse}  | {mae} | {maxerr}  "
+        f"| {epoch_str}{epoch_fill} | {val_mse_str} "
         f"| {config.USE_MAIN}/{config.USE_CRASHES}/{config.USE_OTHER}   "
         f"| {config.USE_tStep}/{config.USE_TMS}/{config.USE_PMS}/{config.USE_PLC} "
-        f"| {config.SMOOTH_ACCEL}   | {config.SCALER_TYPE} "
-        f"| {_get_excluded_features()} | {hyperparams} |\n"
+        f"| {config.SMOOTH_ACCEL}   | {scaler_type}{scaler_type_fill} "
+        f"| {_get_excluded_features()} | {hyperparams}{hyperparams_fill} |\n"
     )
 
     if _MD_PATH.exists():
@@ -372,9 +427,96 @@ def _append_evaluations_md(model: str, hyperparams: str, epoch_str: str, val_mse
     print(f"Results appended to {_MD_PATH}")
 
 
+# ── Best-model persistence ────────────────────────────────────────────────────
+
+_BEST_CKPT_DIR      = config.CHECKPOINT_DIR / "best_models"
+_BEST_RESULTS_DIR   = config.RESULTS_DIR    / "best_models"
+_BEST_ENSEMBLE_DIR  = config.RESULTS_DIR    / "best_ensembles"
+_BEST_RMSE_MODELS   = _BEST_CKPT_DIR     / "best_rmse.json"
+_BEST_RMSE_ENSEMBLES = _BEST_ENSEMBLE_DIR / "best_rmse.json"
+
+
+def _all_types_used() -> bool:
+    return all([config.USE_tStep, config.USE_PLC, config.USE_PMS, config.USE_TMS])
+
+
+def _load_best_rmse(path) -> dict:
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def _maybe_save_best_single(model_type: str, rmse: float) -> None:
+    if not _all_types_used():
+        return
+    _BEST_CKPT_DIR.mkdir(parents=True, exist_ok=True)
+    _BEST_RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+
+    best = _load_best_rmse(_BEST_RMSE_MODELS)
+    prev = best.get(model_type, float("inf"))
+    if rmse >= prev:
+        print(f"  {model_type.upper()} RMSE {rmse:.4f} Nm did not beat best {prev:.4f} Nm — not saved.")
+        return
+
+    best[model_type] = rmse
+    _BEST_RMSE_MODELS.write_text(json.dumps(best, indent=2))
+
+    _FALLBACKS = {
+        f"scaler_X_{model_type}.pkl":       "scaler_X.pkl",
+        f"scaler_y_{model_type}.pkl":       "scaler_y.pkl",
+        f"feature_names_{model_type}.npy":  "feature_names.npy",
+    }
+    for dst_name in [f"best_model_{model_type}.pt",
+                     f"scaler_X_{model_type}.pkl",
+                     f"scaler_y_{model_type}.pkl",
+                     f"feature_names_{model_type}.npy"]:
+        src = config.CHECKPOINT_DIR / dst_name
+        if not src.exists() and dst_name in _FALLBACKS:
+            src = config.CHECKPOINT_DIR / _FALLBACKS[dst_name]
+        if src.exists():
+            shutil.copy2(src, _BEST_CKPT_DIR / dst_name)
+        else:
+            print(f"  Warning: {dst_name} not found in checkpoints/ — skipping.")
+    for stem in [f"metrics_{model_type}.csv",
+                 f"timeseries_{model_type}.png",
+                 f"error_hist_{model_type}.png"]:
+        src = config.RESULTS_DIR / stem
+        if src.exists():
+            shutil.copy2(src, _BEST_RESULTS_DIR / stem)
+    print(f"  New best {model_type.upper()}: {rmse:.4f} Nm (prev {prev:.4f}) — copied to best_models/")
+
+
+def _maybe_save_best_ensemble(model_names: list[str], rmse: float, suffix: str) -> None:
+    if not _all_types_used():
+        return
+    _BEST_ENSEMBLE_DIR.mkdir(parents=True, exist_ok=True)
+
+    key  = "_".join(model_names)
+    best = _load_best_rmse(_BEST_RMSE_ENSEMBLES)
+    prev = best.get(key, float("inf"))
+    if rmse >= prev:
+        label = "/".join(m.upper() for m in model_names)
+        print(f"  Ensemble {label} RMSE {rmse:.4f} Nm did not beat best {prev:.4f} Nm — not saved.")
+        return
+
+    best[key] = rmse
+    _BEST_RMSE_ENSEMBLES.write_text(json.dumps(best, indent=2))
+
+    for stem in [f"metrics_ensemble_{suffix}.csv",
+                 f"timeseries_ensemble_{suffix}.png",
+                 f"error_hist_ensemble_{suffix}.png"]:
+        src = config.RESULTS_DIR / stem
+        if src.exists():
+            shutil.copy2(src, _BEST_ENSEMBLE_DIR / stem)
+    label = "/".join(m.upper() for m in model_names)
+    print(f"  New best ensemble {label}: {rmse:.4f} Nm (prev {prev:.4f}) — copied to best_ensembles/")
+
+
 # ── Public evaluation functions ───────────────────────────────────────────────
 
-def evaluate_single(model_type: str, device: torch.device, test_loader, scaler_y) -> None:
+def evaluate_single(model_type: str, device: torch.device,
+                    test_loader=None, scaler_y=None) -> None:
+    if test_loader is None or scaler_y is None:
+        scaler_X, scaler_y = _load_model_scalers(model_type)
+        test_loader = _build_test_loader(scaler_X, scaler_y)
     config.RESULTS_DIR.mkdir(exist_ok=True)
     model, best_epoch, best_val, ckpt_cfg = load_checkpoint(model_type, device)
     print(f"Loaded {model_type.upper()} checkpoint (epoch {best_epoch}, val MSE {best_val:.6f})")
@@ -401,9 +543,10 @@ def evaluate_single(model_type: str, device: torch.device, test_loader, scaler_y
         val_mse_str=f"{best_val:.6f}",
         metrics=metrics,
     )
+    _maybe_save_best_single(model_type, metrics["RMSE [Nm]"])
 
 
-def evaluate_ensemble(model_names: list[str], device: torch.device, test_loader, scaler_y) -> None:
+def evaluate_ensemble(model_names: list[str], device: torch.device) -> None:
     config.RESULTS_DIR.mkdir(exist_ok=True)
     models: dict[str, torch.nn.Module] = {}
     ckpt_cfgs: dict[str, dict] = {}
@@ -414,16 +557,19 @@ def evaluate_ensemble(model_names: list[str], device: torch.device, test_loader,
         print(f"Loaded {name.upper()} checkpoint (epoch {epoch}, val MSE {val:.6f})")
 
     print("Running inference …")
-    scaled_preds: dict[str, np.ndarray] = {}
-    y_true_sc = None
+    nm_preds: dict[str, np.ndarray] = {}
+    y_true = None
     for name, m in models.items():
-        p, y_true_sc = run_inference(m, test_loader, device)
-        scaled_preds[name] = p
-    y_ens_sc = np.mean(list(scaled_preds.values()), axis=0)
+        scaler_X, scaler_y = _load_model_scalers(name)
+        test_loader = _build_test_loader(scaler_X, scaler_y)
+        p_sc, y_true_sc = run_inference(m, test_loader, device)
+        nm_preds[name] = _inverse(scaler_y, p_sc)
+        if y_true is None:
+            y_true = _inverse(scaler_y, y_true_sc)
 
-    y_true = _inverse(scaler_y, y_true_sc)
-    preds  = {name: _inverse(scaler_y, p) for name, p in scaled_preds.items()}
-    y_ens  = _inverse(scaler_y, y_ens_sc)
+    assert y_true is not None, "No models loaded — model_names list was empty."
+    preds = nm_preds
+    y_ens = np.mean(list(preds.values()), axis=0)
 
     rows = {name.upper(): compute_metrics(y_true, p) for name, p in preds.items()}
     rows["Ensemble"] = compute_metrics(y_true, y_ens)
@@ -438,10 +584,11 @@ def evaluate_ensemble(model_names: list[str], device: torch.device, test_loader,
     _append_evaluations_md(
         model="/".join(n.upper() for n in model_names),
         hyperparams="/".join(f"{n.upper()}({_format_hyperparams(n, ckpt_cfgs[n])})" for n in model_names),
-        epoch_str="--",
+        epoch_str="---",
         val_mse_str=8 * "-",
         metrics=rows["Ensemble"],
     )
+    _maybe_save_best_ensemble(model_names, rows["Ensemble"]["RMSE [Nm]"], suffix)
 
 
 # ── Main ──────────────────────────────────────────────────────────────────────
@@ -450,16 +597,10 @@ def main():
     args   = parse_args()
     device = get_device()
 
-    scaler_X, scaler_y = _load_scalers()
-    _, _, test_loader, _, _, feature_names = get_dataloaders(
-        save_scalers=False, scaler_X=scaler_X, scaler_y=scaler_y
-    )
-    print(f"Loading test data with {feature_names} …")
-
     if args.ensemble is not None:
-        evaluate_ensemble(_ensemble_model_names(args.ensemble), device, test_loader, scaler_y)
+        evaluate_ensemble(_ensemble_model_names(args.ensemble), device)
     else:
-        evaluate_single(args.model, device, test_loader, scaler_y)
+        evaluate_single(args.model, device)
 
 
 if __name__ == "__main__":

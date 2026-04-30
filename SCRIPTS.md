@@ -122,40 +122,50 @@ Runs Tests 1–4 as subprocesses in sequence, captures their stdout, and concate
 All experiment scripts write to `experiments/outputs/` (or model-specific subdirectories) unless noted. Most also append to `diagnostics/outputs/SUMMARY.txt` and `prompts/SUMMARY+CONCLUSION.txt`.
 
 ### `experiments/convergence_check.py` — Prompt 2.8b: SEQ_LEN Sweep Convergence (Analytical)
-Loads loss-history CSVs from a prior SEQ_LEN sweep; classifies each config as Converged / Plateauing / Still-improving. Does not train. **Verdict:** Longer windows (≥ 200) plateau earlier but at lower val MSE; sweet spot identified around SEQ_LEN = 325.
+Loads loss-history CSVs from a prior SEQ_LEN sweep; classifies each config as Converged / Plateauing / Still-improving. Does not train. 
+**Verdict:** Longer windows (≥ 200) plateau earlier but at lower val MSE; sweet spot identified around SEQ_LEN = 325.
 
 ### `experiments/seq_len_sweep.py` — SEQ_LEN Sweep (GRU)
-Trains GRU at SEQ_LEN ∈ {267, 325, 372, 400}. Evaluates per-regime RMSE and severe-failure count. **Verdict:** Hold RMSE decreases monotonically with window length; overall RMSE improvement is ~15 % from SEQ_LEN 30 → 325, with diminishing returns beyond that.
+Trains GRU at SEQ_LEN ∈ {267, 325, 372, 400}. Evaluates per-regime RMSE and severe-failure count. 
+**Verdict:** Hold RMSE decreases monotonically with window length; overall RMSE improvement is ~15 % from SEQ_LEN 30 → 325, with diminishing returns beyond that.
 
 ### `experiments/residual_learning.py` — Prompt 10: Residual Learning
-Trains MLP and GRU on `torAct − torEst` as the target (residual), reconstructs predictions as `pred + torEst`. **Verdict:** Residual models converge faster but final test RMSE is not meaningfully different from direct-prediction models; no clear recommendation to switch.
+Trains MLP and GRU on `torAct − torEst` as the target (residual), reconstructs predictions as `pred + torEst`. 
+**Verdict:** Residual models converge faster but final test RMSE is not meaningfully different from direct-prediction models; no clear recommendation to switch.
 
 ### `experiments/state_features_sweep.py` — Prompt 2.10b: Engineered State-Feature Sweep
-Trains 12 configs (6 feature sets × MLP/GRU): individual engineered features, all-5 combined, and all-5 + longer window. **Verdict:** `rotorAccelEstimate` alone contributes the most; combining all 5 gives marginal additional gain. Longer window remains the dominant lever.
+Trains 12 configs (6 feature sets × MLP/GRU): individual engineered features, all-5 combined, and all-5 + longer window. 
+**Verdict:** `rotorAccelEstimate` alone contributes the most; combining all 5 gives marginal additional gain. Longer window remains the dominant lever.
 
 ### `experiments/ablations.py` — Prompt 4: Feature Ablation
-Ablates `torDes` and `i` individually and jointly (configs A–D × MLP/GRU). **Verdict:** `i` (motor current) is the single most important feature; removing it increases hold RMSE by ~30 %. Removing `torDes` has minimal effect on hold but degrades transition RMSE.
+Ablates `torDes` and `i` individually and jointly (configs A–D × MLP/GRU). 
+**Verdict:** `i` (motor current) is the single most important feature; removing it increases hold RMSE by ~30 %. Removing `torDes` has minimal effect on hold but degrades transition RMSE.
 
 ### `experiments/accel_smoothing.py` — Prompt 5: accelAct SG Smoothing (v2 Models)
-Trains v2 models with `SMOOTH_ACCEL=True` (SG window=21, order=3) and compares to v1 baselines. **Verdict:** Smoothing reduces overall RMSE by ~8–12 % and hold RMSE by ~15 %. Adopted as default.
+Trains v2 models with `SMOOTH_ACCEL=True` (SG window=21, order=3) and compares to v1 baselines. 
+**Verdict:** Smoothing reduces overall RMSE by ~8–12 % and hold RMSE by ~15 %. Adopted as default.
 
 ### `experiments/hej90_signal_audit.py` — Prompt 2.10b Part A: HEJ-90 Signal Decomposition (Analytical)
-Decomposes `torEst` into feedforward, velocity-loop (Kd), and rotor-accel terms. Computes ZOH quantization RMSE floor for each term. No training. **Deliverable:** Confirms `rotorAccelEstimate = torEst − torDes − torKdEst` decomposition is valid across all profile types.
+Decomposes `torEst` into feedforward, velocity-loop (Kd), and rotor-accel terms. Computes ZOH quantization RMSE floor for each term. No training. 
+**Deliverable:** Confirms `rotorAccelEstimate = torEst − torDes − torKdEst` decomposition is valid across all profile types.
 
 ### `experiments/per_profile_training.py` — Prompt 13: Per-Profile Training
-Trains MLP and GRU separately on each profile type (PLC, PMS, TMS, tStep). **Verdict:** PLC-only model achieves slightly lower PLC test RMSE than the mixed-training model, but the gap is small (~5 %). Mixed-data training is still recommended for generalization.
+Trains MLP and GRU separately on each profile type (PLC, PMS, TMS, tStep). 
+**Verdict:** PLC-only model achieves slightly lower PLC test RMSE than the mixed-training model, but the gap is small (~5 %). Mixed-data training is still recommended for generalization.
 
 ### `experiments/plc_check_meta.py` — PLC Metadata Pre-Check
 Verifies scaler and checkpoint metadata before running `plc_training_check.py`. Confirms feature count and shape consistency. No model training.
 
 ### `experiments/plc_training_check.py` — PLC Training-Quality Diagnostic
-Trains a dedicated PLC GRU; evaluates against naive baselines (zero prediction, mean, torEst pass-through); plots worst-window overlay. **Verdict:** Even the PLC-only model cannot eliminate hold-regime failures — the limitation is information-theoretic, not a training-data mix issue.
+Trains a dedicated PLC GRU; evaluates against naive baselines (zero prediction, mean, torEst pass-through); plots worst-window overlay. 
+**Verdict:** Even the PLC-only model cannot eliminate hold-regime failures — the limitation is information-theoretic, not a training-data mix issue.
 
 ### `experiments/test_causality_features.py` — Causality Test (CI-runnable)
 Standalone test that calls `feature_engineering.assert_feature_causality()` on a sample of loaded DataFrames. Exits with code 0 on pass, 1 on any causality violation. Designed to be run before any training with engineered features.
 
 ### `experiments/prompt16_8feature_eval.py` — Prompt 16: 8-Feature Kinematic-Only Evaluation
-Trains MLP and GRU on 8 features that exclude all torque telemetry (`torEst`, `i`, `torKdEst`) — the Hwangbo-style kinematic feature set. Multi-seed robustness sweep. **Verdict:** Kinematic-only models reach overall RMSE ~20–25 % higher than the full-feature set; hold RMSE is disproportionately worse, confirming current `i` is essential for hold detection.
+Trains MLP and GRU on 8 features that exclude all torque telemetry (`torEst`, `i`, `torKdEst`) — the Hwangbo-style kinematic feature set. Multi-seed robustness sweep. 
+**Verdict:** Kinematic-only models reach overall RMSE ~20–25 % higher than the full-feature set; hold RMSE is disproportionately worse, confirming current `i` is essential for hold detection.
 
 ---
 

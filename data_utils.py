@@ -36,15 +36,6 @@ class ImportData:
         if len(trail) > 0:
             return df.drop(trail[1:])
         return df
-        t_diff = df['t'].diff()
-        live = t_diff > 0
-        if not live.any():
-            return df
-        last_live_idx = live[live].index[-1]
-        n_dropped = len(df) - df.index.get_loc(last_live_idx) - 1
-        if n_dropped > 0:
-            print(f"  Dropped {n_dropped} frozen tail rows (t frozen at {df['t'].iloc[-1]:.4f})")
-        return df.loc[:last_live_idx]
 
     def importMain(self, types = None):
         self.main_dataset = []
@@ -66,9 +57,6 @@ class ImportData:
                 df['dataset_id'] = i  # Track which dataset each row came from
                 df['file_name'] = Path(file).stem  # Store filename
                 df['type'] = type # Store input type
-                if type == 'PLC_0.25-25':
-                    print("25 Hz LogChirp Located")
-                #    df = df.drop(df[df['velDes'] > config.PLC_MAXVEL].index)
 
                 self.main_dataset.append(df)
                 #print(f"Loaded File Main/{type}/{Path(file).name}: {len(df)} rows")

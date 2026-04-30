@@ -6,7 +6,7 @@ This prompt isolates cause (1) specifically: does training one model per profile
 
 # Task
 
-Retrain MLP and GRU from scratch, 4 times each, on only the training data of one profile type:
+Retrain all models from scratch, 4 times each, on only the training data of one profile type:
 
 - model_PLC: trained on PLC training data only
 - model_PMS: trained on PMS training data only
@@ -30,7 +30,7 @@ Report:
 | PMS | 8.18 | ... | 8.08 | ... |
 | PLC | 51.31 | ... | 67.25 | ... |
 
-### Cross-profile generalization (GRU only; 4x4 matrix)
+### Cross-profile generalization (All models; 4x4 matrix)
 
 Rows = trained profile, columns = test profile. Cell = RMSE.
 
@@ -71,7 +71,7 @@ Training dynamics diagnostic: examine whether PLC specifically shows high val/tr
 
 # Deliverables
 
-1. `experiments/outputs/per_profile_training.md` with all three tables, interpretation, and training-dynamics summary.
+1. `experiments/outputs/per_profile_training.md` with all three tables, interpretation, and training-dynamics summary for all three models.
 2. Training curves: all 8 runs on one plot, faceted by architecture, coloured by profile.
 3. Cross-profile generalization heatmap (the 4x4 matrix as a figure).
 4. For PLC specifically: a before/after time-series plot over samples 38150-38250 comparing v1 GRU prediction vs per-profile PLC GRU prediction vs truth. This is the direct visual test of whether the dilution hypothesis explains idx=38180.

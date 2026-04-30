@@ -170,8 +170,8 @@ class ActuatorDataset(Dataset):
 # ── Build datasets ─────────────────────────────────────────────────────────────
 
 def build_datasets(save_scalers: bool = True,
-                   scaler_X=None,
-                   scaler_y=None):
+                    scaler_X=None, scaler_y=None, 
+                    scaler_type: str = None):
     """Load data, split, normalise, and build sliding-window datasets.
 
     Parameters
@@ -214,7 +214,7 @@ def build_datasets(save_scalers: bool = True,
     if fit_new:
         X_train_all = np.concatenate(train_X_parts, axis=0)
         y_train_all = np.concatenate(train_y_parts, axis=0)
-        scaler_X = create_scaler()
+        scaler_X = create_scaler(scaler_type)
         scaler_y = StandardScaler()
         scaler_X.fit(X_train_all)
         scaler_y.fit(y_train_all.reshape(-1, 1))
@@ -250,10 +250,8 @@ def build_datasets(save_scalers: bool = True,
     )
 
 
-def get_dataloaders(batch_size: int = None,
-                    save_scalers: bool = True,
-                    scaler_X=None,
-                    scaler_y=None):
+def get_dataloaders(batch_size: int = None, save_scalers: bool = True,
+                    scaler_X=None, scaler_y=None, scaler_type: str = None):
     """Convenience wrapper — returns DataLoaders, fitted scalers, and feature names."""
     if batch_size is None:
         batch_size = config.BATCH_SIZE
@@ -262,6 +260,7 @@ def get_dataloaders(batch_size: int = None,
         save_scalers=save_scalers,
         scaler_X=scaler_X,
         scaler_y=scaler_y,
+        scaler_type=scaler_type,
     )
 
     train_loader = TorchDataLoader(train_ds, batch_size=batch_size,

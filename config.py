@@ -3,114 +3,202 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).parent
 DATA_PATH      = PROJECT_ROOT / "Data"
 CHECKPOINT_DIR = PROJECT_ROOT / "checkpoints"
+BEST_CHECKPOINT_DIR = PROJECT_ROOT / "checkpoints" / "best_models"
 RESULTS_DIR    = PROJECT_ROOT / "results"
+BEST_RESULTS_DIR    = PROJECT_ROOT / "results" / "best_models"
 
 
-# ── Data categories ──────────────────────────────────────────────────────────
+# ── Data categories ───────────────────────────────────────────────────────────
+# Toggle which recording categories are loaded. Crashes and Other add more
+# diversity but also more noise; enabling them without re-tuning may hurt RMSE.
 USE_MAIN    = True
-USE_CRASHES = False
-USE_OTHER   = False
+USE_CRASHES = True
+USE_OTHER   = True
 
+USE_BEST_MLP = True
+USE_BEST_GRU = False
+USE_BEST_WH  = False
+
+# Toggle which profile types are included in the loaded data.
+# Disabling a type reduces training diversity for that regime.
+# All four enabled is required for best_models/ saving (see evaluate.py).
 USE_PLC             = True
 USE_PMS             = True
 USE_TMS             = True
 USE_tStep           = True
 USE_tStep_CmdErrs   = False
 USE_Misc            = False
+
+# If True, subtracts the mean of the first N samples from position/torque
+# signals to remove sensor offset. Not needed for current data.
 ZERO_OFFSET         = False
 
-PLC_MAXVEL          = 0.5*124 * 1000.0
-UNITS = {'time':'s', 'torque':'Nm', 'velocity':'rad/s', 
-               'position':'rad', 'current':'mA'}
+UNITS = {'time': 's', 'torque': 'Nm', 'velocity': 'rad/s', 'position': 'rad', 'current': 'mA'}
 
-# ── Features ─────────────────────────────────────────────────────────────────
-# V1: torDes, posDes, velDes, posErr, velErr, posAct, velAct, accelAct, i, torEst
-# V3: torDes, posDes, velDes, posErr, velErr, posAct, velAct, accelAct
-FEATURE_COLS = [
-    'torDes', 'posDes', 'velDes', 'posAct', 'posErr', 'velErr',
-    'velAct',  'accelAct', 'i', 'torEst',
-    'torKdEst', 'kd', 'i2t', 't',
-]
-TARGET_COL  = 'torAct'
-INCLUDE_I2T      = False   # i2t (thermal accumulation proxy)
-INCLUDE_curr     = True
-INCLUDE_torKdEst = False   # Kd contribution to torEst decomposition
-INCLUDE_torEst   = True
-INCLUDE_kd       = False   # derivative gain value
-INCLUDE_posDes   = True   # desired position (always on in v1)
-INCLUDE_accelAct = True   # actual acceleration (always on in v1)
-INCLUDE_t        = False   # timestamp — adds absolute-time signal
 
-N_FEATURES  = (len(FEATURE_COLS)
-               - int(not INCLUDE_I2T)
-               - int(not INCLUDE_curr)
-               - int(not INCLUDE_torKdEst)
-               - int(not INCLUDE_torEst)
-               - int(not INCLUDE_kd)
-               - int(not INCLUDE_posDes)
-               - int(not INCLUDE_accelAct)
-               - int(not INCLUDE_t))
+# ── Features ──────────────────────────────────────────────────────────────────
+# Full ordered list of available columns. INCLUDE_* flags below select the
+# active subset; do not reorder this list.
+FEATURE_COLS_V1 = ['torDes', 'posDes', 'velDes', 'posAct', 'posErr', 'velErr', 'velAct', 'accelAct', 'i', 'torEst']
+FEATURE_COLS    = ['torDes', 'posDes', 'velDes', 'posAct',
+                   'posErr', 'velErr', 'velAct', 'accelAct',
+                   'i', 'torEst', 'torKdEst', 'kd', 'i2t', 't']
+
+TARGET_COL = 'torAct'
+
+# Each flag includes (+True) or drops (+False) the named feature.
+# Ablation study (Test / Prompt 4) showed:
+#   - i (current) is the most important single feature; removing it raises hold RMSE ~30%.
+#   - torEst carries partial state history and meaningfully reduces overall RMSE.
+#   - torKdEst, kd, i2t provided negligible lift and are off by default.
+#   - t (timestamp) leaks absolute time and should stay off unless you have a specific reason.
+INCLUDE_torEst   = True    # estimated torque — carries partial hold-state history (Prompt 4)
+INCLUDE_I2T      = False   # thermal accumulation proxy — negligible lift (Prompt 4)
+INCLUDE_curr     = True    # motor current — single most important feature (Prompt 4)
+INCLUDE_torKdEst = False   # Kd contribution to torEst — negligible lift (Prompt 4)
+
+INCLUDE_kd       = False   # derivative gain value — negligible lift (Prompt 4)
+INCLUDE_posDes   = True    # desired position — removing this hurts transition RMSE (Prompt 4)
+INCLUDE_accelAct = True    # actual acceleration — smoothed by SG filter below (Test 3)
+INCLUDE_t        = False   # timestamp — introduces absolute-time leakage if enabled
+
+N_FEATURES = (len(FEATURE_COLS)
+              - int(not INCLUDE_I2T)
+              - int(not INCLUDE_curr)
+              - int(not INCLUDE_torKdEst)
+              - int(not INCLUDE_torEst)
+              - int(not INCLUDE_kd)
+              - int(not INCLUDE_posDes)
+              - int(not INCLUDE_accelAct)
+              - int(not INCLUDE_t))
+
 
 # ── Feature Scaling ───────────────────────────────────────────────────────────
-SCALER_TYPE     = 'standard'  # Options: 'standard', 'minmax', 'robust', 'quantile', 'power', 'polynomial'
+# Controls how input features and the target are normalised before training.
+# Changing this invalidates saved scalers — set FIT_NEW_SCALERS = True after any change.
+# Options: 'standard' (zero-mean unit-variance), 'minmax' (0–1),
+#          'robust' (IQR-based, outlier-resistant), 'quantile' (uniform output),
+#          'power' (Yeo-Johnson, Gaussianises skewed features),
+#          'polynomial' (expands features then applies StandardScaler).
+# Not yet systematically swept; 'power' and 'minmax' performed similarly in spot checks.
+SCALER_TYPE     = 'standard'
 FIT_NEW_SCALERS = True
 
-# Polynomial feature expansion (used when SCALER_TYPE = 'polynomial')
-POLY_DEGREE = 2                # Degree of polynomial features (2 = quadratic)
-POLY_INTERACTION_ONLY = False  # If True, only interaction terms (no x^2, x^3, etc.)
-POLY_INCLUDE_BIAS = False      # Include bias column (constant term)
+# Polynomial expansion settings (only used when SCALER_TYPE = 'polynomial').
+# Higher POLY_DEGREE increases feature count combinatorially — can cause memory issues.
+POLY_DEGREE           = 2      # 2 = quadratic cross-terms; 3 adds cubics
+POLY_INTERACTION_ONLY = False  # True = only cross-terms (no x², x³); reduces feature count
+POLY_INCLUDE_BIAS     = False  # True = prepend a constant-1 column
 
-# Scaler-specific parameters (advanced)
+# Per-scaler keyword arguments passed to sklearn constructors.
 SCALER_PARAMS = {
     'standard': {},
-    'minmax': {'feature_range': (0, 1)},
-    'robust': {'quantile_range': (25.0, 75.0)},  # Less sensitive to outliers
+    'minmax':   {'feature_range': (0, 1)},
+    'robust':   {'quantile_range': (25.0, 75.0)},  # wider range = less aggressive
     'quantile': {'n_quantiles': 1000, 'output_distribution': 'uniform'},
-    'power': {'method': 'yeo-johnson', 'standardize': True},  # Gaussianize features
+    'power':    {'method': 'yeo-johnson', 'standardize': True},
 }
 
+
 # ── Sequence ──────────────────────────────────────────────────────────────────
-SEQ_LEN = 30          # window / history length (timesteps)
+# Number of consecutive timesteps fed as input to the model.
+# Diagnostics (Tests 5b/5c) showed the loading transient before a hold is
+# typically 150–400 samples back; SEQ_LEN=30 captures <10% of cases.
+# SEQ_LEN sweep (Prompt 2.8b) found hold RMSE decreases monotonically up to
+# ~325 with diminishing returns beyond that. Memory and training time scale
+# linearly with SEQ_LEN for MLP; quadratically for GRU at long sequences.
+SEQ_LEN = 30
+
 
 # ── MLP hyperparameters ───────────────────────────────────────────────────────
-# v.1 32, 3
-MLP_HIDDEN_SIZE = 32
-MLP_N_LAYERS    = 3 # try
+# v1 best: hidden=32, layers=3
+# Increasing hidden size or layers adds capacity but risks overfitting on
+# small profile-specific datasets. Not formally swept beyond spot checks.
+MLP_HIDDEN_SIZE = 32   # neurons per hidden layer; doubling adds ~2× parameters
+MLP_N_LAYERS    = 3    # depth; more layers capture more abstract patterns
+
 
 # ── GRU hyperparameters ───────────────────────────────────────────────────────
-# v.1 64,4,0.0
-GRU_HIDDEN_SIZE = 32
-GRU_N_LAYERS    = 3
-GRU_DROPOUT     = 0.0
+# v1 best: hidden=64, layers=4, dropout=0.0
+# GRU hidden state implicitly carries sequence context, so it benefits more
+# from longer SEQ_LEN than from a larger hidden size.
+# Dropout helps when the model overfits (val loss >> train loss); currently 0.
+GRU_HIDDEN_SIZE = 32    # hidden state size; larger = more memory capacity
+GRU_N_LAYERS    = 3     # stacked GRU depth; >4 rarely helps and slows training
+GRU_DROPOUT     = 0.0   # applied between GRU layers; increase if overfitting
 
-# ── Wiener-Hammerstein (dynoNet) hyperparameters ─────────────────────────────
-# v.1 : 8, 2, 2, 20, True
-# v.2 : 
-WH_CHANNELS   = 8     # intermediate channels for both G-blocks
-WH_NA         = 3     # denominator order (ignored when WH_STABLE=True) Higher order = more expressive but slower.
-WH_NB         = 3     # numerator order (ignored when WH_STABLE=True)   Higher order = more expressive but slower.
-WH_MLP_HIDDEN = 32    # hidden neurons in the inter-block MLP
-WH_STABLE     = True  # sigmoid-based 2nd-order stable pole reparametrisation
+
+# ── Wiener-Hammerstein (dynoNet) hyperparameters ──────────────────────────────
+# v1: channels=8, na=2, nb=2, mlp_hidden=20, stable=True
+# WH models physics-inspired structure: linear dynamics → nonlinearity → linear dynamics.
+# WH_CHANNELS controls the width of the intermediate signal representation.
+# WH_NA / WH_NB are the IIR filter orders (ignored when WH_STABLE=True, which
+# forces a 2nd-order stable parametrisation via sigmoid — safer for training).
+# Not formally swept; increasing WH_CHANNELS or WH_MLP_HIDDEN is the first
+# lever to pull if the model underfits.
+WH_CHANNELS   = 8     # parallel channels through both G-blocks; more = more expressive
+WH_NA         = 3     # denominator (pole) order — ignored when WH_STABLE=True
+WH_NB         = 3     # numerator (zero) order  — ignored when WH_STABLE=True
+WH_MLP_HIDDEN = 32    # hidden neurons in the inter-block static nonlinearity
+WH_STABLE     = True  # enforces stable poles via sigmoid reparametrisation; keep True
+
 
 # ── Training ──────────────────────────────────────────────────────────────────
-BATCH_SIZE       = 64
+# Larger BATCH_SIZE = more stable gradient estimates but less frequent updates;
+# smaller = noisier but can escape local minima. 64 is a standard default.
+BATCH_SIZE = 64
+
+# LR is the base learning rate for Adam (used as flat LR for WH).
+# ONE_CYCLE_MAX_LR is the peak of the OneCycleLR cosine schedule for MLP/GRU.
+# If training diverges, lower ONE_CYCLE_MAX_LR first. If it converges too
+# slowly, raise it. Not formally swept.
 LR               = 1e-4
-ONE_CYCLE_MAX_LR = 1e-3   # peak LR for OneCycleLR
-MAX_EPOCHS       = 200
-PATIENCE         = 20     # early-stopping patience (epochs)
-GRAD_CLIP_NORM   = 1.0
-WEIGHT_DECAY     = 0.0
-RESIDUAL_TARGET  = False  # predict torAct-torEst; reconstruct at inference with +torEst
+ONE_CYCLE_MAX_LR = 1e-3   # peak LR for MLP/GRU OneCycleLR schedule
+
+# MAX_EPOCHS is a ceiling; early stopping (PATIENCE) usually terminates before.
+# Increasing MAX_EPOCHS is safe — it only matters if PATIENCE is also raised.
+MAX_EPOCHS = 200
+
+# Number of epochs without val MSE improvement before training stops.
+# Too low = stops before convergence; too high = wastes time after plateau.
+# Current value of 20 has worked well across all architectures.
+PATIENCE = 20
+
+# Clips the global gradient L2 norm to this value before each optimizer step.
+# Prevents exploding gradients, especially important for GRU.
+# Values between 0.5–5.0 are typical; 1.0 is a safe default.
+GRAD_CLIP_NORM = 1.0
+
+# L2 weight penalty added to the loss (Adam weight_decay argument).
+# 0.0 = disabled. Increase to e.g. 1e-5 if the model overfits.
+WEIGHT_DECAY = 0.0
+
+# If True, trains on (torAct - torEst) and adds torEst back at inference.
+# Tested in Prompt 10 — converges faster but final RMSE is not meaningfully
+# different from direct prediction. Off by default.
+RESIDUAL_TARGET = False
+
 
 # ── Data split ────────────────────────────────────────────────────────────────
+# Chronological split — no shuffling across file boundaries to prevent leakage.
+# Changing these shifts how much data each phase sees; test set is implied as
+# 1 - TRAIN_RATIO - VAL_RATIO = 0.15. Not swept.
 TRAIN_RATIO = 0.70
 VAL_RATIO   = 0.15
-# TEST_RATIO  = 1 - TRAIN_RATIO - VAL_RATIO = 0.15  (implied)
+# TEST_RATIO  = 0.15 (implied)
+
 
 # ── Acceleration smoothing ────────────────────────────────────────────────────
-SMOOTH_ACCEL = True   # apply Savitzky-Golay smoothing to accelAct before windowing
-SG_WINDOW    = 21     # must be odd; matches Test 3 analysis
-SG_POLYORDER = 3
+# accelAct is numerically differentiated in firmware, which amplifies HF noise.
+# Test 3 confirmed raw signal is noise-dominated above ~100 Hz.
+# SG filter (window=21, order=3) removes HF noise without distorting motion content.
+# Tested in Prompt 5 — smoothing reduces overall RMSE ~8–12% and hold RMSE ~15%.
+SMOOTH_ACCEL = True    # apply Savitzky-Golay filter to accelAct before windowing
+SG_WINDOW    = 21      # filter width in samples; tuned for 1000 Hz (= 21 ms); must be odd
+SG_POLYORDER = 3       # polynomial degree fitted within the window; 3 = cubic
+
 
 # ── Reproducibility ───────────────────────────────────────────────────────────
+# Sets torch, numpy, and permutation-importance RNG seeds.
+# Change to run with a different random initialisation.
 SEED = 42
