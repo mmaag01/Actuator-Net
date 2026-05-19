@@ -40,12 +40,17 @@ import pandas as pd
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
+import joblib
+import torch
+
 import config
 
-# Run on v1 baseline data (no SG smoothing) for comparability
+# LR variants run without SG smoothing. NNs are loaded from their own saved
+# scalers, so their preprocessing is self-consistent regardless of this flag.
 config.SMOOTH_ACCEL = False
 
 from preprocessing import _get_feature_cols, _load_dataframes, _make_windows, _split_df  # noqa: E402
+from models import ActuatorGRU, WindowedMLP, WienerHammersteinNet  # noqa: E402
 
 OUTPUT_DIR = Path(__file__).resolve().parent / "outputs"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -53,19 +58,7 @@ OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 SUMMARY_TXT      = PROJECT_ROOT / "diagnostics" / "outputs" / "SUMMARY.txt"
 SUMMARY_CONC_TXT = PROJECT_ROOT / "prompts" / "SUMMARY+CONCLUSION.txt"
 
-# v1 NN results (from results/v1/ and diagnostics/outputs/)
-V1_NN = {
-    "MLP v1": {
-        "features": "10 × 30",
-        "overall": 13.53,
-        "hold": 64.99, "oscillation": 12.92, "transition": 11.41, "rest": 4.01,
-    },
-    "GRU v1": {
-        "features": "10 × 30",
-        "overall": 13.66,
-        "hold": 65.97, "oscillation": 12.99, "transition": 11.66, "rest": 3.80,
-    },
-}
+ALL_NN_MODELS = ["mlp", "gru", "wh"]
 
 PHYSICS_FEATS = ["torDes", "i"]
 MINIMAL_FEATS = ["torDes", "i", "velAct", "posErr"]
@@ -79,6 +72,121 @@ OSC_STD  = 20.0
 REST_STD = 5.0
 HOLD_ABS = 10.0
 REGIMES  = ["rest", "hold", "transition", "oscillation"]
+
+
+# ── NN benchmark loading ──────────────────────────────────────────────────────
+
+def _nn_ckpt_path(model_type: str):
+    scaler_type = getattr(config, f"SCALER_{model_type.upper()}", "standard")
+    for name in (f"best_model_{model_type}_{scaler_type}.pt",
+                 f"best_model_{model_type}.pt"):
+        p = config.CHECKPOINT_DIR / name
+        if p.exists():
+            return p, scaler_type
+    return None, scaler_type
+
+
+def _build_nn_from_ckpt(model_type: str, ckpt: dict):
+    cfg = ckpt["config"]
+    if model_type == "mlp":
+        return WindowedMLP(seq_len=cfg["seq_len"], n_features=cfg["n_features"],
+                           hidden_size=cfg["hidden_size"], n_layers=cfg["n_layers"])
+    if model_type == "gru":
+        return ActuatorGRU(n_features=cfg["n_features"],
+                           hidden_size=cfg["hidden_size"], n_layers=cfg["n_layers"])
+    return WienerHammersteinNet(
+        n_features=cfg["n_features"],
+        n_channels=cfg.get("n_channels", getattr(config, "WH_CHANNELS", 8)),
+        mlp_hidden=cfg.get("mlp_hidden", getattr(config, "WH_MLP_HIDDEN", 20)),
+        stable=cfg.get("stable", getattr(config, "WH_STABLE", True)),
+    )
+
+
+def load_nn_benchmarks():
+    """Load each available NN checkpoint, evaluate on the same test split,
+    and return a metrics dict keyed by architecture name."""
+    print("\n[0] Loading NN benchmarks from checkpoints …")
+    device = torch.device("cpu")
+
+    orig_smooth = config.SMOOTH_ACCEL
+    config.SMOOTH_ACCEL = True   # NNs were trained with smoothing enabled
+
+    results = {}
+    for model_type in ALL_NN_MODELS:
+        ckpt_path, scaler_type = _nn_ckpt_path(model_type)
+        if ckpt_path is None:
+            print(f"  [{model_type.upper()}] no checkpoint — skipped")
+            continue
+
+        # Load model-specific scaler (fall back to generic scaler_X.pkl)
+        scaler_X_nn = scaler_y_nn = None
+        for sx, sy in (
+            (f"scaler_X_{model_type}_{scaler_type}.pkl",
+             f"scaler_y_{model_type}_{scaler_type}.pkl"),
+            ("scaler_X.pkl", "scaler_y.pkl"),
+        ):
+            px, py = config.CHECKPOINT_DIR / sx, config.CHECKPOINT_DIR / sy
+            if px.exists() and py.exists():
+                scaler_X_nn, scaler_y_nn = joblib.load(px), joblib.load(py)
+                break
+        if scaler_X_nn is None:
+            print(f"  [{model_type.upper()}] scalers not found — skipped")
+            continue
+
+        # Feature names the NN was trained on
+        fn_p = config.CHECKPOINT_DIR / f"feature_names_{model_type}_{scaler_type}.npy"
+        feat_names = (list(np.load(fn_p, allow_pickle=True))
+                      if fn_p.exists() else _get_feature_cols())
+
+        # Build windowed test set with NN's feature set and scaler
+        dfs = _load_dataframes()
+        Xw_parts, y_parts, fn_parts = [], [], []
+        for df in dfs:
+            _, _, test_df = _split_df(
+                df, config.TRAIN_RATIO, config.VAL_RATIO, config.SEQ_LEN)
+            if len(test_df) < config.SEQ_LEN:
+                continue
+            X_raw = test_df[feat_names].values.astype(np.float32)
+            y_raw = test_df[config.TARGET_COL].values.astype(np.float64)
+            Xs = scaler_X_nn.transform(X_raw).astype(np.float32)
+            Xw, _ = _make_windows(Xs, y_raw.astype(np.float32), config.SEQ_LEN)
+            y_win  = y_raw[config.SEQ_LEN - 1:]
+            fn_win = (test_df["file_name"].values[config.SEQ_LEN - 1:].astype(str)
+                      if "file_name" in test_df.columns
+                      else np.full(len(y_win), "unknown"))
+            if len(Xw):
+                Xw_parts.append(Xw); y_parts.append(y_win); fn_parts.append(fn_win)
+
+        if not Xw_parts:
+            continue
+        X_win = np.concatenate(Xw_parts)
+        y_nm  = np.concatenate(y_parts)
+        fn    = np.concatenate(fn_parts)
+
+        ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
+        model = _build_nn_from_ckpt(model_type, ckpt)
+        model.load_state_dict(ckpt["model_state_dict"])
+        model.eval()
+
+        with torch.no_grad():
+            preds = []
+            for s in range(0, len(X_win), 1024):
+                preds.append(model(torch.from_numpy(X_win[s:s+1024]).float()).numpy().ravel())
+        pred_nm = scaler_y_nn.inverse_transform(
+            np.concatenate(preds).reshape(-1, 1)).ravel()
+
+        regimes = classify_regimes(y_nm, fn)
+        rmse_val, _, _, per_r = compute_metrics(y_nm, pred_nm, regimes)
+        results[model_type.upper()] = {
+            "features": f"{len(feat_names)} × {config.SEQ_LEN}",
+            "overall": rmse_val,
+            **{r: per_r[r] for r in REGIMES},
+        }
+        print(f"  [{model_type.upper()}] RMSE={rmse_val:.3f} Nm  "
+              f"scaler={scaler_type}  n_feat={len(feat_names)}")
+
+    config.SMOOTH_ACCEL = orig_smooth
+    return results
 
 
 # ── Data loading ──────────────────────────────────────────────────────────────
@@ -413,7 +521,7 @@ def append_summary_conc(best_results, nn_results, verdict):
         "or temporal context.\n"
         "\n"
         f"Best linear RMSE: {best_lr_rmse:.2f} Nm (LR-windowed, scaled Ridge).\n"
-        f"Best NN RMSE: {best_nn_rmse:.2f} Nm (MLP v1).\n"
+        f"Best NN RMSE: {best_nn_rmse:.2f} Nm ({min(nn_results, key=lambda k: nn_results[k]['overall'])}).\n"
         f"NN/best-LR ratio: {ratio_pct:.1f}% — {verdict}.\n"
         "\n"
         "Implication: "
@@ -459,6 +567,8 @@ def main():
     seq_len   = config.SEQ_LEN
     print(f"\nAll features ({len(feat_cols)}): {feat_cols}")
     print(f"SEQ_LEN={seq_len}")
+
+    nn_results = load_nn_benchmarks()
 
     print("\n[1] Loading splits …")
     (X_tr, y_tr, X_te, y_te, fn_te,
@@ -512,7 +622,7 @@ def main():
         best_results.append(best)
 
     print("\n[7] Results:")
-    print_table(best_results, V1_NN)
+    print_table(best_results, nn_results)
 
     # ── Feature importance for LR-windowed (scaled) ───────────────────────────
     lr_win_scaled = next(r for r in all_results
@@ -524,16 +634,16 @@ def main():
     print(f"\nTop-5 LR-windowed features: {[f for f, _ in top_feats[:5]]}")
 
     # ── Verdict ───────────────────────────────────────────────────────────────
-    verdict = compute_verdict(best_results, V1_NN)
+    verdict = compute_verdict(best_results, nn_results)
     print(f"\n[Verdict] {verdict}")
 
     # ── Save outputs ──────────────────────────────────────────────────────────
     save_comparison_csv(all_results, OUTPUT_DIR / "lr_comparison_table.csv")
     save_regime_csv(all_results,     OUTPUT_DIR / "lr_regime_metrics.csv")
-    write_lr_summary_md(best_results, V1_NN, verdict, top_feats,
+    write_lr_summary_md(best_results, nn_results, verdict, top_feats,
                         OUTPUT_DIR / "lr_summary.md")
-    append_summary_txt(best_results, V1_NN, verdict, top_feats)
-    append_summary_conc(best_results, V1_NN, verdict)
+    append_summary_txt(best_results, nn_results, verdict, top_feats)
+    append_summary_conc(best_results, nn_results, verdict)
 
     print("\nDone. Outputs in", OUTPUT_DIR)
 

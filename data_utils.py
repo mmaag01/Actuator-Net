@@ -13,7 +13,8 @@ class ImportData:
     ):
         self.units = units
         self.zero_offset = zero_offset
-        self.cols = ['t', 'torDes', 'posDes', 'velDes', 'torAct', 'posAct', 'velAct', 'accelAct', 'i', 'kd', 'torEst', 'i2t', 'torErr', 'posErr', 'velErr', 'torKdEst']
+        #self.cols = ['t', 'torDes', 'posDes', 'velDes', 'torAct', 'posAct', 'velAct', 'accelAct', 'i', 'kd', 'torEst', 'i2t', 'torErr', 'posErr', 'velErr', 'torKdEst']
+        self.cols = ['t', 'torDes', 'posDes', 'velDes', 'torAct', 'posAct', 'velAct', 'accelAct', 'i', 'kd', 'torEst', 'i2t', 'posErr', 'velErr', 'torKdEst']
         self.file_list = []
 
         self.path_main = Path(path) / "Main"
@@ -150,7 +151,6 @@ class ImportData:
             df['torAct'] *= from_milli
             df['torKdEst'] *= from_milli
             df['torEst'] *= from_milli
-            df['torErr'] *= from_milli
             df['kd'] *= from_milli
         if units['velocity'] == 'rpm':
             df['velDes'] *= from_milli

@@ -7,7 +7,8 @@
       "Bash(where python *)",
       "Read(//c/Users/maxma/miniconda3/**)",
       "Read(//c/Users/maxma/miniforge3/envs/**)",
-      "Read(//c/ProgramData/miniforge3/envs/**)"
+      "Read(//c/ProgramData/miniforge3/envs/**)",
+      "Bash(python -c ' *)"
     ]
   }
 }

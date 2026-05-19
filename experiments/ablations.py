@@ -51,8 +51,8 @@ from preprocessing import (
     _make_windows,
     _split_df,
 )
-from models import ActuatorGRU, WindowedMLP
-from test2_regime_residuals import REGIMES, classify_regimes
+from models import ActuatorGRU, WindowedMLP, WienerHammersteinNet
+from diagnostics.test2_regime_residuals import REGIMES, classify_regimes
 
 # ── Paths ──────────────────────────────────────────────────────────────────────
 
@@ -65,13 +65,16 @@ OUT_DIR.mkdir(parents=True, exist_ok=True)
 
 # ── Feature configs ───────────────────────────────────────────────────────────
 
-V1_FEAT_COLS = list(config.FEATURE_COLS)   # all 10 features
+ALL_MODELS = ("mlp", "gru", "wh")
+
+# Use the current active feature set (respects all INCLUDE_* flags in config)
+BASE_FEAT_COLS = _get_feature_cols()
 
 ABLATION_CONFIGS: dict[str, list[str]] = {
-    "A": V1_FEAT_COLS,
-    "B": [f for f in V1_FEAT_COLS if f != "torDes"],
-    "C": [f for f in V1_FEAT_COLS if f != "i"],
-    "D": [f for f in V1_FEAT_COLS if f not in ("torDes", "i")],
+    "A": BASE_FEAT_COLS,
+    "B": [f for f in BASE_FEAT_COLS if f != "torDes"],
+    "C": [f for f in BASE_FEAT_COLS if f != "i"],
+    "D": [f for f in BASE_FEAT_COLS if f not in ("torDes", "i")],
 }
 
 CONFIG_LABELS = {
@@ -182,6 +185,15 @@ def train_one(model_type: str, n_features: int,
             seq_len=config.SEQ_LEN, n_features=n_features,
             hidden_size=config.MLP_HIDDEN_SIZE, n_layers=config.MLP_N_LAYERS,
         )
+    elif model_type == "wh":
+        model = WienerHammersteinNet(
+            n_features=n_features,
+            n_channels=getattr(config, "WH_CHANNELS", 8),
+            na=getattr(config, "WH_NA", 2),
+            nb=getattr(config, "WH_NB", 2),
+            mlp_hidden=getattr(config, "WH_MLP_HIDDEN", 20),
+            stable=getattr(config, "WH_STABLE", True),
+        )
     else:
         model = ActuatorGRU(
             n_features=n_features, hidden_size=config.GRU_HIDDEN_SIZE,
@@ -197,9 +209,12 @@ def train_one(model_type: str, n_features: int,
     criterion = nn.MSELoss()
     optimizer = torch.optim.Adam(
         model.parameters(), lr=config.LR, weight_decay=config.WEIGHT_DECAY)
-    scheduler = torch.optim.lr_scheduler.OneCycleLR(
-        optimizer, max_lr=config.ONE_CYCLE_MAX_LR,
-        total_steps=len(train_loader) * config.MAX_EPOCHS)
+    if model_type == "wh":
+        scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=lambda _: 1.0)
+    else:
+        scheduler = torch.optim.lr_scheduler.OneCycleLR(
+            optimizer, max_lr=config.ONE_CYCLE_MAX_LR,
+            total_steps=len(train_loader) * config.MAX_EPOCHS)
 
     best_val, patience_ctr, best_epoch = float("inf"), 0, 0
     history, epoch_times = [], []
@@ -243,19 +258,29 @@ def train_one(model_type: str, n_features: int,
 
         if improved:
             best_val, patience_ctr, best_epoch = val_loss, 0, epoch
-            torch.save({
-                "epoch": epoch,
-                "model_state_dict": model.state_dict(),
-                "val_loss": val_loss,
-                "model_type": model_type,
-                "config": {
+            if model_type == "wh":
+                ckpt_cfg = {
+                    "seq_len":    config.SEQ_LEN,
+                    "n_features": n_features,
+                    "n_channels": getattr(config, "WH_CHANNELS", 8),
+                    "mlp_hidden": getattr(config, "WH_MLP_HIDDEN", 20),
+                    "stable":     getattr(config, "WH_STABLE", True),
+                }
+            else:
+                ckpt_cfg = {
                     "seq_len":     config.SEQ_LEN,
                     "n_features":  n_features,
                     "hidden_size": (config.MLP_HIDDEN_SIZE if model_type == "mlp"
                                     else config.GRU_HIDDEN_SIZE),
                     "n_layers":    (config.MLP_N_LAYERS if model_type == "mlp"
                                     else config.GRU_N_LAYERS),
-                },
+                }
+            torch.save({
+                "epoch": epoch,
+                "model_state_dict": model.state_dict(),
+                "val_loss": val_loss,
+                "model_type": model_type,
+                "config": ckpt_cfg,
             }, ckpt_path)
         else:
             patience_ctr += 1
@@ -278,6 +303,13 @@ def load_ckpt(model_type: str, n_features: int, ckpt_path: Path, device):
             seq_len=cfg["seq_len"], n_features=cfg["n_features"],
             hidden_size=cfg.get("hidden_size", config.MLP_HIDDEN_SIZE),
             n_layers=cfg.get("n_layers", config.MLP_N_LAYERS),
+        )
+    elif model_type == "wh":
+        model = WienerHammersteinNet(
+            n_features=cfg["n_features"],
+            n_channels=cfg.get("n_channels", getattr(config, "WH_CHANNELS", 8)),
+            mlp_hidden=cfg.get("mlp_hidden", getattr(config, "WH_MLP_HIDDEN", 20)),
+            stable=cfg.get("stable", getattr(config, "WH_STABLE", True)),
         )
     else:
         model = ActuatorGRU(
@@ -338,50 +370,87 @@ def compute_metrics(y_true: np.ndarray, y_pred: np.ndarray,
     }
 
 
-# ── v1 Config A baseline ──────────────────────────────────────────────────────
+# ── Config A: load current best checkpoints ───────────────────────────────────
+
+def _find_checkpoint(model_type: str):
+    """Return (path, scaler_type) for the current best checkpoint."""
+    scaler_type = getattr(config, f"SCALER_{model_type.upper()}", "standard")
+    for name in (f"best_model_{model_type}_{scaler_type}.pt",
+                 f"best_model_{model_type}.pt"):
+        p = config.CHECKPOINT_DIR / name
+        if p.exists():
+            return p, scaler_type
+    return None, scaler_type
+
+
+def _load_scalers(model_type: str, scaler_type: str):
+    for sx, sy in (
+        (f"scaler_X_{model_type}_{scaler_type}.pkl",
+         f"scaler_y_{model_type}_{scaler_type}.pkl"),
+        ("scaler_X.pkl", "scaler_y.pkl"),
+    ):
+        px, py = config.CHECKPOINT_DIR / sx, config.CHECKPOINT_DIR / sy
+        if px.exists() and py.exists():
+            return joblib.load(px), joblib.load(py)
+    return None, None
+
 
 def get_config_a(device, y_true_test: np.ndarray, file_name_test: np.ndarray) -> dict:
-    """Load v1 MLP and GRU checkpoints and compute Config A metrics."""
-    v1_sx = joblib.load(config.CHECKPOINT_DIR / "scaler_X.pkl")
-    v1_sy = joblib.load(config.CHECKPOINT_DIR / "scaler_y.pkl")
-
-    # Rebuild test windows for v1 (10 features, SEQ_LEN=30)
-    dfs = _load_dataframes()
-    base_cols = _get_feature_cols()
-    te_Xw_parts = []
-    for df in dfs:
-        _, _, test_df = _split_df(df, config.TRAIN_RATIO, config.VAL_RATIO, config.SEQ_LEN)
-        if len(test_df) < config.SEQ_LEN:
-            continue
-        Xs = v1_sx.transform(test_df[base_cols].values.astype(np.float32)).astype(np.float32)
-        Xw, _ = _make_windows(Xs, np.zeros(len(Xs), dtype=np.float32), config.SEQ_LEN)
-        if len(Xw):
-            te_Xw_parts.append(Xw)
-    X_v1 = np.concatenate(te_Xw_parts, axis=0)
-
+    """Load current best checkpoints (MLP, GRU, WH) and compute Config A metrics."""
     result = {}
-    for model_type in ("mlp", "gru"):
-        ckpt_path = config.CHECKPOINT_DIR / f"best_model_{model_type}.pt"
-        if not ckpt_path.exists():
-            print(f"WARNING: v1 {model_type.upper()} checkpoint not found.")
+    dfs = _load_dataframes()
+
+    for model_type in ALL_MODELS:
+        ckpt_path, scaler_type = _find_checkpoint(model_type)
+        if ckpt_path is None:
+            print(f"  Config A {model_type.upper()}: checkpoint not found — skipping")
             continue
-        model, _ = load_ckpt(model_type, len(base_cols), ckpt_path, device)
-        y_pred = run_inference(model, X_v1, v1_sy, device)
-        metrics = compute_metrics(y_true_test, y_pred, file_name_test, ref_pred=None)
-        metrics["spearman_vs_A"] = 1.0   # comparing A to itself
+
+        scaler_X, scaler_y = _load_scalers(model_type, scaler_type)
+        if scaler_X is None:
+            print(f"  Config A {model_type.upper()}: scalers not found — skipping")
+            continue
+
+        # Feature names the model was trained on
+        fn_p = config.CHECKPOINT_DIR / f"feature_names_{model_type}_{scaler_type}.npy"
+        feat_cols = (list(np.load(fn_p, allow_pickle=True))
+                     if fn_p.exists() else _get_feature_cols())
+
+        # Rebuild test windows with this model's scaler
+        te_Xw_parts = []
+        for df in dfs:
+            _, _, test_df = _split_df(
+                df, config.TRAIN_RATIO, config.VAL_RATIO, config.SEQ_LEN)
+            if len(test_df) < config.SEQ_LEN:
+                continue
+            Xs = scaler_X.transform(
+                test_df[feat_cols].values.astype(np.float32)).astype(np.float32)
+            Xw, _ = _make_windows(Xs, np.zeros(len(Xs), np.float32), config.SEQ_LEN)
+            if len(Xw):
+                te_Xw_parts.append(Xw)
+
+        if not te_Xw_parts:
+            continue
+        X_test = np.concatenate(te_Xw_parts, axis=0)
+
+        model, _ = load_ckpt(model_type, len(feat_cols), ckpt_path, device)
+        y_pred   = run_inference(model, X_test, scaler_y, device)
+        metrics  = compute_metrics(y_true_test, y_pred, file_name_test, ref_pred=None)
+        metrics["spearman_vs_A"] = 1.0
         result[model_type] = {"y_pred": y_pred, "metrics": metrics, "history": []}
         print(f"  Config A {model_type.upper()}: "
               f"RMSE={metrics['overall_rmse']:.2f} Nm  "
-              f"Hold={metrics['hold_rmse']:.2f}  Osc={metrics['osc_rmse']:.2f}")
+              f"Hold={metrics['hold_rmse']:.2f}  Osc={metrics['osc_rmse']:.2f}  "
+              f"n_feat={len(feat_cols)}  scaler={scaler_type}")
     return result
 
 
 # ── Plots ─────────────────────────────────────────────────────────────────────
 
 def plot_training_curves(histories: dict[tuple[str, str], list], out_path: Path):
-    """Faceted by model (2 panels), coloured by config."""
-    fig, axes = plt.subplots(1, 2, figsize=(14, 5), sharey=False)
-    for ax, model_type in zip(axes, ("mlp", "gru")):
+    """Faceted by model (3 panels), coloured by config."""
+    fig, axes = plt.subplots(1, 3, figsize=(18, 5), sharey=False)
+    for ax, model_type in zip(axes, ALL_MODELS):
         for cfg in ("B", "C", "D"):
             key = (cfg, model_type)
             hist = histories.get(key)
@@ -413,7 +482,7 @@ def interpret(rows: dict[tuple[str, str], dict]) -> str:
             return None
         return (r - ref_val) / max(abs(ref_val), 1e-6)
 
-    for model_type in ("mlp", "gru"):
+    for model_type in ALL_MODELS:
         a = rows.get(("A", model_type), {})
         ref_hold  = a.get("hold_rmse",    float("nan"))
         ref_osc   = a.get("osc_rmse",     float("nan"))
@@ -468,13 +537,19 @@ def interpret(rows: dict[tuple[str, str], dict]) -> str:
 
 
 def thesis_recommendation(rows: dict[tuple[str, str], dict]) -> str:
-    """Two-sentence thesis narrative recommendation."""
-    a_gru        = rows.get(("A", "gru"), {})
-    ref_hold_gru = a_gru.get("hold_rmse",    float("nan"))
-    ref_osc_gru  = a_gru.get("osc_rmse",     float("nan"))
+    """Two-sentence thesis narrative recommendation (uses best Config A model)."""
+    # Pick the model with the lowest Config A overall RMSE as the reference
+    best_mt = min(
+        (mt for mt in ALL_MODELS if ("A", mt) in rows),
+        key=lambda mt: rows[("A", mt)].get("overall_rmse", float("inf")),
+        default="gru",
+    )
+    a_ref        = rows.get(("A", best_mt), {})
+    ref_hold_gru = a_ref.get("hold_rmse",    float("nan"))
+    ref_osc_gru  = a_ref.get("osc_rmse",     float("nan"))
 
-    b_hold = rows.get(("B", "gru"), {}).get("hold_rmse")
-    c_osc  = rows.get(("C", "gru"), {}).get("osc_rmse")
+    b_hold = rows.get(("B", best_mt), {}).get("hold_rmse")
+    c_osc  = rows.get(("C", best_mt), {}).get("osc_rmse")
 
     tordes_load = (b_hold is not None and not np.isnan(b_hold)
                    and not np.isnan(ref_hold_gru)
@@ -533,12 +608,14 @@ def write_markdown(rows: dict[tuple[str, str], dict], interp: str,
         "## Results table",
         "",
         "| Config | Features dropped | MLP overall RMSE | MLP hold RMSE | MLP osc RMSE "
-        "| MLP ρ_A | GRU overall RMSE | GRU hold RMSE | GRU osc RMSE | GRU ρ_A |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        "| MLP ρ_A | GRU overall RMSE | GRU hold RMSE | GRU osc RMSE | GRU ρ_A "
+        "| WH overall RMSE | WH hold RMSE | WH osc RMSE | WH ρ_A |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for cfg in ("A", "B", "C", "D"):
         mlp = rows.get((cfg, "mlp"), {})
         gru = rows.get((cfg, "gru"), {})
+        wh  = rows.get((cfg, "wh"),  {})
         lines.append(
             f"| {cfg} | {CONFIG_LABELS[cfg]} "
             f"| {_f(mlp.get('overall_rmse'))} "
@@ -548,7 +625,11 @@ def write_markdown(rows: dict[tuple[str, str], dict], interp: str,
             f"| {_f(gru.get('overall_rmse'))} "
             f"| {_f(gru.get('hold_rmse'))} "
             f"| {_f(gru.get('osc_rmse'))} "
-            f"| {_f(gru.get('spearman_vs_A'), '.4f')} |"
+            f"| {_f(gru.get('spearman_vs_A'), '.4f')} "
+            f"| {_f(wh.get('overall_rmse'))} "
+            f"| {_f(wh.get('hold_rmse'))} "
+            f"| {_f(wh.get('osc_rmse'))} "
+            f"| {_f(wh.get('spearman_vs_A'), '.4f')} |"
         )
     lines += [
         "",
@@ -581,10 +662,10 @@ def main():
     device = get_device()
     print(f"Device: {device}")
 
-    # Shared test-set ground truth (built once from v1 feature set)
+    # Shared test-set ground truth (built once from base feature set)
     print("\nBuilding shared test metadata …")
     (_, _, _, _, y_true_test, file_name_test,
-     _, _) = build_datasets_for(V1_FEAT_COLS)
+     _, _) = build_datasets_for(BASE_FEAT_COLS)
 
     print("\nLoading Config A (v1 baseline) …")
     config_a = get_config_a(device, y_true_test, file_name_test)
@@ -606,7 +687,7 @@ def main():
         (train_ds, val_ds, _, X_test_windows, _, _,
          _, scaler_y) = build_datasets_for(feat_cols)
 
-        for model_type in ("mlp", "gru"):
+        for model_type in ALL_MODELS:
             ckpt_path = CKPT_DIR / f"{cfg}_{model_type}.pt"
             hist_path = OUT_DIR / f"ablation_{cfg}_{model_type}_history.csv"
 
@@ -641,12 +722,12 @@ def main():
                   f"ρ_A={metrics['spearman_vs_A']:.4f}")
 
     # ── Console summary ───────────────────────────────────────────────────────
-    print(f"\n{'═'*90}")
+    print(f"\n{'═'*95}")
     print(f"  {'':3s}  {'Model':5s}  {'RMSE':8s}  {'Hold':8s}  "
           f"{'Osc':8s}  {'Trans':8s}  {'Rest':8s}  {'ρ_A':8s}")
-    print(f"{'─'*90}")
+    print(f"{'─'*95}")
     for cfg in ("A", "B", "C", "D"):
-        for mt in ("mlp", "gru"):
+        for mt in ALL_MODELS:
             m = rows.get((cfg, mt))
             if m is None:
                 continue
@@ -658,7 +739,7 @@ def main():
                   f"{_f(m['overall_rmse'])}  {_f(m['hold_rmse'])}  "
                   f"{_f(m['osc_rmse'])}  {_f(m['trans_rmse'])}  "
                   f"{_f(m['rest_rmse'])}  {rho_s}")
-    print(f"{'═'*90}")
+    print(f"{'═'*95}")
 
     # ── Plots ─────────────────────────────────────────────────────────────────
     plot_training_curves(histories, OUT_DIR / "ablations_training_curves.png")
@@ -670,30 +751,37 @@ def main():
                    OUT_DIR / "ablations_summary.md")
 
     # ── Append to SUMMARY+CONCLUSION.txt ─────────────────────────────────────
-    gru_a = rows.get(("A", "gru"), {})
-    gru_b = rows.get(("B", "gru"), {})
-    gru_c = rows.get(("C", "gru"), {})
-    gru_d = rows.get(("D", "gru"), {})
-
     def _r(d, k):
         v = d.get(k, float("nan"))
         return f"{v:.2f}" if not np.isnan(v) else "—"
 
+    def _model_block(mt: str) -> str:
+        a = rows.get(("A", mt), {})
+        b = rows.get(("B", mt), {})
+        c = rows.get(("C", mt), {})
+        d = rows.get(("D", mt), {})
+        if not a:
+            return f"{mt.upper()} results: checkpoint not found.\n"
+        return (
+            f"{mt.upper()} results (RMSE / hold / osc):\n"
+            f"  Config A (baseline):        {_r(a,'overall_rmse')} / "
+            f"{_r(a,'hold_rmse')} / {_r(a,'osc_rmse')}\n"
+            f"  Config B (no torDes):       {_r(b,'overall_rmse')} / "
+            f"{_r(b,'hold_rmse')} / {_r(b,'osc_rmse')}\n"
+            f"  Config C (no i):            {_r(c,'overall_rmse')} / "
+            f"{_r(c,'hold_rmse')} / {_r(c,'osc_rmse')}\n"
+            f"  Config D (no torDes, no i): {_r(d,'overall_rmse')} / "
+            f"{_r(d,'hold_rmse')} / {_r(d,'osc_rmse')}\n"
+        )
+
+    model_blocks = "\n".join(_model_block(mt) for mt in ALL_MODELS)
     block = (
         f"\n{'='*72}\n"
         f"[Prompt 4 — Feature ablation (torDes, i)]\n"
         f"{'='*72}\n"
-        f"Purpose: Identify which features (torDes, i) the MLP/GRU actually rely on "
+        f"Purpose: Identify which features (torDes, i) MLP/GRU/WH actually rely on "
         f"by dropping them one at a time and measuring regime-specific RMSE degradation.\n\n"
-        f"GRU results (RMSE / hold / osc):\n"
-        f"  Config A (baseline):        {_r(gru_a,'overall_rmse')} / "
-        f"{_r(gru_a,'hold_rmse')} / {_r(gru_a,'osc_rmse')}\n"
-        f"  Config B (no torDes):       {_r(gru_b,'overall_rmse')} / "
-        f"{_r(gru_b,'hold_rmse')} / {_r(gru_b,'osc_rmse')}\n"
-        f"  Config C (no i):            {_r(gru_c,'overall_rmse')} / "
-        f"{_r(gru_c,'hold_rmse')} / {_r(gru_c,'osc_rmse')}\n"
-        f"  Config D (no torDes, no i): {_r(gru_d,'overall_rmse')} / "
-        f"{_r(gru_d,'hold_rmse')} / {_r(gru_d,'osc_rmse')}\n\n"
+        f"{model_blocks}\n"
         f"{interp}\n\n"
         f"Thesis recommendation: {rec}\n"
     )

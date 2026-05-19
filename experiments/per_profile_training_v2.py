@@ -40,7 +40,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 import config
-from preprocessing import _get_feature_cols, _load_dataframes, _make_windows, _split_df
+from preprocessing import _get_feature_cols, _load_dataframes, _make_windows, _split_df, _get_scaler
 from models import ActuatorGRU, WindowedMLP, WienerHammersteinNet
 from train import build_model, train_epoch, eval_epoch, count_parameters
 
@@ -102,17 +102,19 @@ def get_device():
 # ── Best-model loaders ────────────────────────────────────────────────────────
 
 def load_best_scalers(arch: str):
-    sx = BEST_CKPT_DIR / f"scaler_X_{arch}.pkl"
-    sy = BEST_CKPT_DIR / f"scaler_y_{arch}.pkl"
+    scaler = _get_scaler(arch)
+    sx = BEST_CKPT_DIR / f"scaler_X_{arch}_{scaler}.pkl"
+    sy = BEST_CKPT_DIR / f"scaler_y_{arch}_{scaler}.pkl"
     assert sx.exists() and sy.exists(), (
-        f"Scalers not found for {arch} in {BEST_CKPT_DIR}. "
+        f"Scalers not found for {arch} ({scaler}) in {BEST_CKPT_DIR}. "
         f"Run: python main.py --train {arch}"
     )
     return joblib.load(sx), joblib.load(sy)
 
 
 def load_best_model_cfg(arch: str) -> dict:
-    ckpt_path = BEST_CKPT_DIR / f"best_model_{arch}.pt"
+    scaler    = _get_scaler(arch)
+    ckpt_path = BEST_CKPT_DIR / f"best_model_{arch}_{scaler}.pt"
     assert ckpt_path.exists(), (
         f"Checkpoint not found: {ckpt_path}. Run: python main.py --train {arch}"
     )
@@ -450,7 +452,7 @@ def write_report(best_cfgs: dict, pp_rmse: dict, cross_rmse: dict,
             f"### {arch.upper()}",
             "",
             "| Profile | Train windows | Best epoch | Best val MSE | val/train |",
-            "|---------|--------------|------------|--------------|-----------|",
+            "|---------|---------------|------------|--------------|-----------|",
         ]
         for prof in PROFILES:
             d   = dynamics.get(arch, {}).get(prof, {})

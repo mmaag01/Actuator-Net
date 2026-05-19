@@ -20,12 +20,13 @@ import numpy as np
 import torch
 
 import config
-from preprocessing import get_dataloaders
+from preprocessing import get_dataloaders, _get_scaler, _get_seq_len
 from train import train_one, get_device
 from evaluate import evaluate_single, evaluate_ensemble
 
 _ALL_MODELS = ["mlp", "gru", "wh"]
 SCALERS = ['standard', 'minmax', 'robust', 'quantile', 'power', 'polynomial']
+SEQ_LENS = [1, 5, 10, 15, 20, 25, 30, 50, 75, 100]
 DATA_GROUPS = [['tStep', 'TMS', 'PMS', 'PLC'],
                ['tStep'], ['TMS'], ['PMS'], ['PLC'], 
                ['tStep', 'TMS', 'PMS'], ['tStep', 'TMS', 'PLC'], ['tStep', 'PMS', 'PLC'], ['TMS', 'PMS', 'PLC'], 
@@ -58,29 +59,36 @@ def main():
     args   = parse_args()
     device = get_device()
     print(f"Device : {device}")
-    print(f"Scaler : {config.SCALER_TYPE.upper()}")
 
     torch.manual_seed(config.SEED)
     np.random.seed(config.SEED)
 
     if args.train:
-        print("\nLoading and preprocessing data …")
-        t0 = time.perf_counter()
-        train_loader, val_loader, test_loader, scaler_X, scaler_y, feature_names = get_dataloaders(
-            batch_size=config.BATCH_SIZE, save_scalers=True
-        )
-        n_features = len(feature_names)
-        print(f"Data loaded in {time.perf_counter() - t0:.2f} s")
-        print(f"Features ({n_features}): {feature_names}\n")
-
         for model_type in _parse_models(args.train):
+            #config.SEQ_LEN = getattr(config, f"SEQ_LEN_{model_type.upper()}")
+            t0 = time.perf_counter()
+            scaler = _get_scaler(model_type)
+            seq_len = _get_seq_len(model_type)
             print(f"\n{'='*60}")
-            print(f"  Training: {model_type.upper()}")
+            print(f"  Training: {model_type.upper()}  (scaler: {scaler}) (seq_len: {seq_len})")
+            
             print(f"{'='*60}\n")
+
+            print("Loading and preprocessing data …")
+            t0 = time.perf_counter()
+            train_loader, val_loader, test_loader, scaler_X, scaler_y, feature_names = get_dataloaders(
+                batch_size=config.BATCH_SIZE, save_scalers=False, scaler_type=scaler, seq_len=seq_len
+            )
+            n_features = len(feature_names)
+            print(f"Data loaded in {time.perf_counter() - t0:.2f} s  |  "
+                  f"Features ({n_features}): {feature_names}\n")
+
             train_one(model_type, n_features, config.MAX_EPOCHS, train_loader, val_loader, device)
-            joblib.dump(scaler_X, config.CHECKPOINT_DIR / f"scaler_X_{model_type}.pkl")
-            joblib.dump(scaler_y, config.CHECKPOINT_DIR / f"scaler_y_{model_type}.pkl")
-            np.save(config.CHECKPOINT_DIR / f"feature_names_{model_type}.npy", np.array(feature_names))
+            joblib.dump(scaler_X, config.CHECKPOINT_DIR / f"scaler_X_{model_type}_{scaler}.pkl")
+            joblib.dump(scaler_y, config.CHECKPOINT_DIR / f"scaler_y_{model_type}_{scaler}.pkl")
+            np.save(config.CHECKPOINT_DIR / f"feature_names_{model_type}_{scaler}.npy",
+                    np.array(feature_names))
+            print("Trained in ", time.perf_counter()-t0, " s")
             print(f"\n--- Auto-evaluating {model_type.upper()} ---")
             evaluate_single(model_type, device, test_loader, scaler_y)
 

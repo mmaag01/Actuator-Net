@@ -48,11 +48,10 @@ sys.path.insert(0, str(PROJECT_ROOT))
 import config
 from preprocessing import _get_feature_cols, _load_dataframes, _split_df, _make_windows, get_dataloaders
 from models import ActuatorGRU, WindowedMLP, WienerHammersteinNet
-from train import build_model, train_epoch, eval_epoch, count_parameters
+from train import build_model, train_epoch, eval_epoch, count_parameters, _scaler_for
 
 OUTPUTS_DIR   = Path(__file__).resolve().parent / "outputs"
 BEST_CKPT_DIR = config.CHECKPOINT_DIR / "best_models"
-PER_PROF_DIR  = config.CHECKPOINT_DIR / "per_profile"
 NO_PLC_DIR    = config.CHECKPOINT_DIR / "no_plc"
 SUMMARY_CONC  = config.PROJECT_ROOT / "prompts" / "SUMMARY+CONCLUSION.txt"
 
@@ -61,9 +60,9 @@ NO_PLC_DIR.mkdir(parents=True, exist_ok=True)
 
 PROFILES      = ["PLC", "PMS", "TMS", "tStep"]
 ARCHS         = ["mlp", "gru", "wh"]
-RECIPES       = ["all-four", "no-plc", "pms-only"]
-RECIPE_LABELS = {"all-four": "All-four", "no-plc": "No-PLC", "pms-only": "PMS-only"}
-RECIPE_COLORS = {"all-four": "steelblue", "no-plc": "seagreen", "pms-only": "tomato"}
+RECIPES       = ["all-four", "no-plc"]
+RECIPE_LABELS = {"all-four": "All-four", "no-plc": "No-PLC"}
+RECIPE_COLORS = {"all-four": "steelblue", "no-plc": "seagreen"}
 
 PROFILE_FLAGS = {
     "PLC":   {"USE_PLC": True,  "USE_PMS": False, "USE_TMS": False, "USE_tStep": False},
@@ -108,10 +107,11 @@ def get_device():
 # ── Scaler and checkpoint loaders ─────────────────────────────────────────────
 
 def load_best_scalers(arch: str):
-    sx = BEST_CKPT_DIR / f"scaler_X_{arch}.pkl"
-    sy = BEST_CKPT_DIR / f"scaler_y_{arch}.pkl"
+    scaler = _scaler_for(arch)
+    sx = BEST_CKPT_DIR / f"scaler_X_{arch}_{scaler}.pkl"
+    sy = BEST_CKPT_DIR / f"scaler_y_{arch}_{scaler}.pkl"
     assert sx.exists() and sy.exists(), (
-        f"Best-model scalers not found for {arch} in {BEST_CKPT_DIR}. "
+        f"Best-model scalers not found for {arch} ({scaler}) in {BEST_CKPT_DIR}. "
         f"Run: python main.py --train {arch}"
     )
     return joblib.load(sx), joblib.load(sy)
@@ -213,16 +213,17 @@ def evaluate_model(model, feat_cols, sx, sy, device) -> dict:
 # ── No-PLC training ───────────────────────────────────────────────────────────
 
 def _save_no_plc_ckpt(model, arch, n_features, epoch, val_loss, path: Path):
+    scaler = _scaler_for(arch)
     if arch == "wh":
         model_cfg = {"seq_len": config.SEQ_LEN, "n_features": n_features,
                      "n_channels": config.WH_CHANNELS, "mlp_hidden": config.WH_MLP_HIDDEN,
-                     "stable": config.WH_STABLE, "scaler_type": config.SCALER_TYPE}
+                     "stable": config.WH_STABLE, "scaler_type": scaler}
     else:
         hidden = config.MLP_HIDDEN_SIZE if arch == "mlp" else config.GRU_HIDDEN_SIZE
         n_lay  = config.MLP_N_LAYERS    if arch == "mlp" else config.GRU_N_LAYERS
         model_cfg = {"seq_len": config.SEQ_LEN, "n_features": n_features,
                      "hidden_size": hidden, "n_layers": n_lay,
-                     "scaler_type": config.SCALER_TYPE}
+                     "scaler_type": scaler}
     torch.save({"epoch": epoch, "model_state_dict": model.state_dict(),
                 "val_loss": val_loss, "model_type": arch, "config": model_cfg}, path)
 
@@ -296,21 +297,6 @@ def count_all_four_train_windows(feat_cols, sx, sy):
     return len(train_loader.dataset)
 
 
-def count_pms_only_train_windows(feat_cols, sx, sy):
-    saved = {k: getattr(config, k) for k in PROFILE_FLAGS["PMS"]}
-    for k, v in PROFILE_FLAGS["PMS"].items():
-        setattr(config, k, v)
-    try:
-        train_loader, _, _, _, _, _ = get_dataloaders(
-            save_scalers=False, scaler_X=sx, scaler_y=sy
-        )
-        n = len(train_loader.dataset)
-    finally:
-        for k, v in saved.items():
-            setattr(config, k, v)
-    return n
-
-
 # ── Worst-profile analysis ────────────────────────────────────────────────────
 
 def worst_profile(results_arch: dict) -> tuple:
@@ -338,31 +324,21 @@ def determine_verdict(worst: dict) -> tuple[str, dict]:
     for arch in ARCHS:
         arch_best[arch] = min(RECIPES, key=lambda r: worst[r][arch][0])
 
-    n_no_plc_wins = sum(1 for a in ARCHS if arch_best[a] == "no-plc")
+    n_no_plc_wins   = sum(1 for a in ARCHS if arch_best[a] == "no-plc")
     n_all_four_wins = sum(1 for a in ARCHS if arch_best[a] == "all-four")
-
-    # PMS-only competitive: within 30% of No-PLC worst
-    n_pms_competitive = sum(
-        1 for a in ARCHS
-        if worst["pms-only"][a][0] <= worst["no-plc"][a][0] * 1.30
-    )
 
     unique = set(arch_best.values())
     if len(unique) == 1:
         winner = list(unique)[0]
-        verdict = (f"{RECIPE_LABELS[winner]} wins worst-profile RMSE for all 3 architectures.")
+        verdict = f"{RECIPE_LABELS[winner]} wins worst-profile RMSE for all 3 architectures."
     elif n_no_plc_wins >= 2:
         verdict = (f"Exclude PLC: No-PLC wins worst-profile RMSE on {n_no_plc_wins}/3 architectures "
                    f"({', '.join(a.upper() for a in ARCHS if arch_best[a] == 'no-plc')}).")
     elif n_all_four_wins >= 2:
-        verdict = (f"Keep all-four: wins worst-profile RMSE on {n_all_four_wins}/3 architectures.")
+        verdict = f"Keep all-four: wins worst-profile RMSE on {n_all_four_wins}/3 architectures."
     else:
         verdict = ("Architecture-dependent: " +
                    ", ".join(f"{a.upper()}→{RECIPE_LABELS[arch_best[a]]}" for a in ARCHS) + ".")
-
-    if n_pms_competitive >= 2:
-        verdict += (f"  PMS-only is within 30% of No-PLC on worst-profile RMSE for "
-                    f"{n_pms_competitive}/3 architectures — achievable with ~22% of all-four training data.")
 
     return verdict, arch_best
 
@@ -375,15 +351,16 @@ def replace_best_models_with_no_plc(arch_best: dict, results: dict) -> list[str]
     for arch in ARCHS:
         if arch_best[arch] != "no-plc":
             continue
-        src = NO_PLC_DIR / f"{arch}.pt"
-        dst = BEST_CKPT_DIR / f"best_model_{arch}.pt"
+        scaler  = _scaler_for(arch)
+        src     = NO_PLC_DIR / f"{arch}.pt"
+        dst     = BEST_CKPT_DIR / f"best_model_{arch}_{scaler}.pt"
         shutil.copy2(src, dst)
-        new_rmse = results["no-plc"][arch]["combined"]
+        new_rmse  = results["no-plc"][arch]["combined"]
         json_path = BEST_CKPT_DIR / "best_rmse.json"
         best = json.loads(json_path.read_text()) if json_path.exists() else {}
-        best[arch] = new_rmse
+        best[f"{arch}_{scaler}"] = new_rmse
         json_path.write_text(json.dumps(best, indent=2))
-        print(f"  Replaced best_model_{arch}.pt with No-PLC checkpoint "
+        print(f"  Replaced best_model_{arch}_{scaler}.pt with No-PLC checkpoint "
               f"(combined RMSE = {new_rmse:.4f} Nm)")
         replaced.append(arch)
     return replaced
@@ -570,28 +547,15 @@ def main():
     # All-four — use existing best_models/ checkpoints
     print("\n[2a] Loading All-four models …")
     for arch in ARCHS:
-        path = BEST_CKPT_DIR / f"best_model_{arch}.pt"
+        path = BEST_CKPT_DIR / f"best_model_{arch}_{_scaler_for(arch)}.pt"
         models["all-four"][arch] = load_model_from_path(path, arch, device)
         print(f"  {arch.upper()} loaded from {path.name}")
     sx0, sy0 = best_scalers["mlp"]
     train_sizes["all-four"] = count_all_four_train_windows(feat_cols, sx0, sy0)
     print(f"  All-four train windows: {train_sizes['all-four']:,}")
 
-    # PMS-only — use existing per-profile PMS checkpoints
-    print("\n[2b] Loading PMS-only models …")
-    for arch in ARCHS:
-        path = PER_PROF_DIR / f"PMS_{arch}.pt"
-        assert path.exists(), (
-            f"PMS per-profile checkpoint not found: {path}. "
-            f"Run: python experiments/per_profile_training_v2.py"
-        )
-        models["pms-only"][arch] = load_model_from_path(path, arch, device)
-        print(f"  {arch.upper()} loaded from {path.name}")
-    train_sizes["pms-only"] = count_pms_only_train_windows(feat_cols, sx0, sy0)
-    print(f"  PMS-only train windows: {train_sizes['pms-only']:,}")
-
     # No-PLC — train if needed
-    print("\n[2c] No-PLC training (PMS + TMS + tStep) …")
+    print("\n[2b] No-PLC training (PMS + TMS + tStep) …")
     no_plc_meta = {}
     for arch in ARCHS:
         print(f"\n  [{arch.upper()}]")
@@ -644,21 +608,21 @@ def main():
         )
         print(row)
 
-    # ── 5. If No-PLC wins: replace best_models/ checkpoints ──────────────────
+    # ── 4. If No-PLC wins: replace best_models/ checkpoints ──────────────────
     no_plc_wins = "no-plc" in verdict.lower() or any(v == "no-plc" for v in arch_best.values())
     replaced = []
     if no_plc_wins:
-        print("\n[5] No-PLC wins — replacing best_models/ checkpoints …")
+        print("\n[4] No-PLC wins — replacing best_models/ checkpoints …")
         replaced = replace_best_models_with_no_plc(arch_best, results)
 
-    # ── 6. Plots ──────────────────────────────────────────────────────────────
-    print("\n[6] Plotting …")
+    # ── 5. Plots ──────────────────────────────────────────────────────────────
+    print("\n[5] Plotting …")
     for arch in ARCHS:
         plot_recipe_bars(results, arch,
                          OUTPUTS_DIR / f"recipe_bar_{arch}.png")
 
-    # ── 7. Report + summary ───────────────────────────────────────────────────
-    print("\n[7] Writing report …")
+    # ── 6. Report + summary ───────────────────────────────────────────────────
+    print("\n[6] Writing report …")
     write_report(results, train_sizes, worst, verdict, arch_best, replaced,
                  OUTPUTS_DIR / "recipe_comparison.md")
     append_summary(results, worst, verdict)

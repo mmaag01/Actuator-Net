@@ -4,27 +4,29 @@
 
 | Model | Features | Overall RMSE | Hold RMSE | Osc RMSE | Trans RMSE | Rest RMSE |
 |-------|----------|-------------|-----------|---------|------------|-----------|
-| LR-physics (unscaled) | torDes, i | 20.77 Nm | 66.35 | 27.02 | 14.69 | 3.51 |
-| LR-minimal (scaled) | 4 feats | 20.53 Nm | 65.28 | 26.81 | 14.24 | 3.33 |
-| LR-full (unscaled) | 10 feats | 20.07 Nm | 64.72 | 26.28 | 12.73 | 3.70 |
-| LR-windowed (scaled) | 9×30=300, ridge | 14.82 Nm | 64.52 | 15.90 | 11.85 | 3.80 |
-| MLP v1 | 10 × 30 | 13.53 Nm | 64.99 | 12.92 | 11.41 | 4.01 |
-| GRU v1 | 10 × 30 | 13.66 Nm | 65.97 | 12.99 | 11.66 | 3.80 |
+| LR-physics (scaled) | torDes, i | 17.04 Nm | 8.09 | 23.97 | 10.93 | 1.80 |
+| LR-minimal (scaled) | 4 feats | 16.78 Nm | 4.23 | 23.73 | 10.32 | 0.86 |
+| LR-full (unscaled) | 10 feats | 15.08 Nm | 5.24 | 21.64 | 6.73 | 1.65 |
+| LR-windowed (scaled) | 10×30=300, ridge | 3.55 Nm | 4.76 | 4.06 | 4.55 | 1.81 |
+| MLP | 10 × 30 | 3.34 Nm | 6.57 | 3.96 | 4.44 | 0.78 |
+| GRU | 10 × 30 | 3.56 Nm | 5.62 | 4.37 | 4.47 | 0.61 |
+| WH | 10 × 30 | 3.68 Nm | 3.81 | 4.12 | 5.19 | 1.56 |
 
 ## LR-windowed Top-10 Features (scaled, |coef| summed over 30 time steps)
 
 | Rank | Feature | Summed |coef| |
 |------|---------|-----------------|
-| 1 | i | 39.8498 |
-| 2 | velAct | 25.3311 |
-| 3 | velErr | 23.4957 |
-| 4 | torDes | 20.6864 |
-| 5 | posAct | 12.8975 |
-| 6 | posErr | 12.6790 |
-| 7 | velDes | 11.7332 |
-| 8 | accelAct | 7.3759 |
-| 9 | posDes | 0.2883 |
+| 1 | posAct | 4359.3758 |
+| 2 | posErr | 4283.0758 |
+| 3 | posDes | 254.1054 |
+| 4 | torEst | 35.3119 |
+| 5 | torDes | 27.2833 |
+| 6 | velAct | 19.5288 |
+| 7 | velErr | 18.0565 |
+| 8 | i | 10.9445 |
+| 9 | velDes | 7.6964 |
+| 10 | accelAct | 2.1220 |
 
 ## Verdict
 
-**NNs barely beat linear (NN/LR = 91.31%) — thesis-reframing finding**
+**NNs barely beat linear (NN/LR = 94.10%) — thesis-reframing finding**

@@ -24,9 +24,11 @@ import torch
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
+import joblib
+
 import config
 from preprocessing import get_dataloaders, permutation_importance
-from models import ActuatorGRU, WindowedMLP
+from models import ActuatorGRU, WindowedMLP, WienerHammersteinNet
 
 OUTPUT_DIR = Path(__file__).resolve().parent / "outputs"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -38,7 +40,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Compute permutation feature importance for trained models"
     )
-    parser.add_argument("--model", choices=["mlp", "gru"], required=True,
+    parser.add_argument("--model", choices=["mlp", "gru", "wh"], required=True,
                         help="Model architecture")
     parser.add_argument("--n-repeats", type=int, default=5,
                         help="Number of shuffle repeats per feature")
@@ -53,14 +55,24 @@ def get_device() -> torch.device:
     return torch.device("cpu")
 
 
-def load_checkpoint(model_type: str, device: torch.device):
-    """Load best checkpoint for model_type."""
-    ckpt_path = config.CHECKPOINT_DIR / f"best_model_{model_type}.pt"
-    if not ckpt_path.exists():
-        raise FileNotFoundError(f"Checkpoint not found: {ckpt_path}")
+def _find_checkpoint(model_type: str) -> Path:
+    """Find the best checkpoint, trying new naming convention first."""
+    scaler_type = getattr(config, f"SCALER_{model_type.upper()}", "standard")
+    for name in (f"best_model_{model_type}_{scaler_type}.pt",
+                 f"best_model_{model_type}.pt"):
+        p = config.CHECKPOINT_DIR / name
+        if p.exists():
+            return p
+    raise FileNotFoundError(
+        f"No checkpoint found for {model_type.upper()} in {config.CHECKPOINT_DIR}"
+    )
 
+
+def load_checkpoint(model_type: str, device: torch.device):
+    """Load best checkpoint for model_type, returning (model, ckpt) tuple."""
+    ckpt_path = _find_checkpoint(model_type)
     ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
-    cfg = ckpt["config"]
+    cfg  = ckpt["config"]
 
     if model_type == "mlp":
         model = WindowedMLP(
@@ -69,26 +81,49 @@ def load_checkpoint(model_type: str, device: torch.device):
             hidden_size=cfg["hidden_size"],
             n_layers=cfg["n_layers"],
         )
-    else:
+    elif model_type == "gru":
         model = ActuatorGRU(
             n_features=cfg["n_features"],
             hidden_size=cfg["hidden_size"],
             n_layers=cfg["n_layers"],
         )
+    else:  # wh
+        model = WienerHammersteinNet(
+            n_features=cfg["n_features"],
+            n_channels=cfg.get("n_channels", getattr(config, "WH_CHANNELS", 8)),
+            mlp_hidden=cfg.get("mlp_hidden", getattr(config, "WH_MLP_HIDDEN", 20)),
+            stable=cfg.get("stable", getattr(config, "WH_STABLE", True)),
+        )
 
     model.load_state_dict(ckpt["model_state_dict"])
     model.to(device).eval()
-    return model
+    return model, ckpt
+
+
+def _load_scalers(model_type: str, scaler_type: str):
+    """Load saved scaler_X and scaler_y for this model, with old-format fallback."""
+    for sx, sy in (
+        (f"scaler_X_{model_type}_{scaler_type}.pkl",
+         f"scaler_y_{model_type}_{scaler_type}.pkl"),
+        ("scaler_X.pkl", "scaler_y.pkl"),
+    ):
+        px, py = config.CHECKPOINT_DIR / sx, config.CHECKPOINT_DIR / sy
+        if px.exists() and py.exists():
+            return joblib.load(px), joblib.load(py)
+    raise FileNotFoundError(f"Scalers not found for {model_type}")
 
 
 def compute_importance(model_type: str, device: torch.device, n_repeats: int = 5):
     """Compute permutation importance on test set."""
     print(f"\n[1] Loading checkpoint for {model_type.upper()} …")
-    model = load_checkpoint(model_type, device)
+    model, ckpt = load_checkpoint(model_type, device)
+    scaler_type  = ckpt["config"].get("scaler_type", "standard")
 
-    print(f"[2] Loading data …")
-    train_loader, val_loader, test_loader, scaler_X, scaler_y, feature_names = (
-        get_dataloaders(batch_size=256, save_scalers=False)
+    print(f"[2] Loading data (scaler={scaler_type}) …")
+    scaler_X, scaler_y = _load_scalers(model_type, scaler_type)
+    _, _, test_loader, _, _, feature_names = get_dataloaders(
+        batch_size=256, save_scalers=False,
+        scaler_X=scaler_X, scaler_y=scaler_y,
     )
 
     print(f"[3] Computing permutation importance ({n_repeats} repeats per feature) …")

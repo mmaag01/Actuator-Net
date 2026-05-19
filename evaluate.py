@@ -22,8 +22,13 @@ import numpy as np
 import torch # type: ignore
 
 import config
-from preprocessing import get_dataloaders
+from preprocessing import get_dataloaders, _get_scaler, _get_seq_len
 from models import ActuatorGRU, WindowedMLP, WienerHammersteinNet
+
+
+def _scaler_for(model_type: str) -> str:
+    """Return the scaler type configured for this architecture."""
+    return getattr(config, f"SCALER_{model_type.upper()}", "standard")
 
 
 # ── CLI ───────────────────────────────────────────────────────────────────────
@@ -68,8 +73,9 @@ def _model_base_dir(model_type: str):
 
 def load_checkpoint(model_type: str, device: torch.device):
     """Load a named checkpoint and reconstruct the model from its saved config."""
-    base     = _model_base_dir(model_type)
-    ckpt_path = base / f"best_model_{model_type}.pt"
+    base      = _model_base_dir(model_type)
+    scaler    = _scaler_for(model_type)
+    ckpt_path = base / f"best_model_{model_type}_{scaler}.pt"
     assert ckpt_path.exists(), (
         f"No checkpoint found at {ckpt_path}. Run: python train.py --model {model_type}"
     )
@@ -113,47 +119,46 @@ def _load_model_scalers(model_type: str):
        were trained with different scaler types.
     """
     base    = _model_base_dir(model_type)
-    sx_path = base / f"scaler_X_{model_type}.pkl"
-    sy_path = base / f"scaler_y_{model_type}.pkl"
+    scaler  = _scaler_for(model_type)
+    sx_path = base / f"scaler_X_{model_type}_{scaler}.pkl"
+    sy_path = base / f"scaler_y_{model_type}_{scaler}.pkl"
     if sx_path.exists() and sy_path.exists():
         return joblib.load(sx_path), joblib.load(sy_path)
 
-    ckpt_path = base / f"best_model_{model_type}.pt"
+    ckpt_path = base / f"best_model_{model_type}_{scaler}.pt"
     if ckpt_path.exists():
         ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
-        scaler_type = ckpt["config"].get("scaler_type")
-        if scaler_type:
-            print(f"  No cached scalers for {model_type} — refitting '{scaler_type}' scaler from data …")
-            _, _, _, scaler_X, scaler_y, _ = get_dataloaders(
-                save_scalers=False, scaler_type=scaler_type
-            )
-            joblib.dump(scaler_X, sx_path)
-            joblib.dump(scaler_y, sy_path)
-            print(f"  Cached to {sx_path.name} / {sy_path.name}")
-            return scaler_X, scaler_y
+        scaler_type = ckpt["config"].get("scaler_type", scaler)
+        print(f"  No cached scalers for {model_type} — refitting '{scaler_type}' scaler from data …")
+        _, _, _, scaler_X, scaler_y, _ = get_dataloaders(
+            save_scalers=False, scaler_type=scaler_type
+        )
+        joblib.dump(scaler_X, sx_path)
+        joblib.dump(scaler_y, sy_path)
+        print(f"  Cached to {sx_path.name} / {sy_path.name}")
+        return scaler_X, scaler_y
 
-    sx = base / "scaler_X.pkl"
-    sy = base / "scaler_y.pkl"
-    assert sx.exists() and sy.exists(), (
-        f"No scalers found for {model_type}. Run: python train.py --model {model_type}"
+    assert False, (
+        f"No checkpoint or scalers found for {model_type} (scaler={scaler}). "
+        f"Run: python train.py --model {model_type}"
     )
-    print(f"  Warning: using generic scalers for {model_type} — ensemble may be wrong if models use different scaler types.")
-    return joblib.load(sx), joblib.load(sy)
 
 
-def _build_test_loader(scaler_X, scaler_y):
+def _build_test_loader(scaler_X, scaler_y, seq_len: int = None):
     _, _, test_loader, _, _, _ = get_dataloaders(
-        save_scalers=False, scaler_X=scaler_X, scaler_y=scaler_y
+        save_scalers=False, scaler_X=scaler_X, scaler_y=scaler_y, seq_len=seq_len
     )
     return test_loader
 
 
 # ── Inference ─────────────────────────────────────────────────────────────────
 
-def run_inference(model, loader, device):
+def run_inference(model, loader, device, model_seq_len: int = None):
     preds, targets = [], []
     with torch.no_grad():
         for X, y in loader:
+            if model_seq_len is not None:
+                X = X[:, -model_seq_len:, :]  # trim to model's expected window
             preds.append(model(X.to(device)).cpu().numpy())
             targets.append(y.numpy())
     return np.concatenate(preds).ravel(), np.concatenate(targets).ravel()
@@ -354,13 +359,13 @@ _MD_PATH = config.PROJECT_ROOT / "Evaluations.md"
 
 _TABLE_HEADER = (
     "| Date       | Model      | RMSE    | MAE    | Max Err. "
-    "| Ep. | Val MSE  "
+    "| Ep. | Val MSE  | Dur.  "
     "| Main/Crashes/Other | tStep/TMS/PMS/PLC   "
-    "| Smooth | Scaler | Excluded Features    | Hyperparameters |\n"
+    "| Smooth | Scaler | Excluded Features    | Hyperparams |\n"
     "|------------|------------|---------|--------|----------"
-    "|-----|----------"
+    "|-----|----------|-------"
     "|--------------------|---------------------"
-    "|--------|--------|----------------------|-----------------|\n"
+    "|--------|--------|----------------------|-------------|\n"
 )
 
 # Map INCLUDE_* config flags → the feature name they gate
@@ -386,27 +391,36 @@ def _format_hyperparams(model_type: str, cfg: dict) -> str:
         return f"{cfg.get('hidden_size')},{cfg.get('n_layers')}"
     if model_type == "wh":
         return f"{cfg.get('n_channels')},{cfg.get('mlp_hidden')},{config.WH_NA},{cfg.get('stable')}"
-    return (f"{cfg.get('hidden_size')},{cfg.get('n_layers')},{config.GRU_DROPOUT}")
+    return (f"{cfg.get('hidden_size')},{cfg.get('n_layers')}")
 
 
-def _append_evaluations_md(model: str, hyperparams: str, epoch_str: str, val_mse_str: str, metrics: dict, scaler_type = config.SCALER_TYPE) -> None:
+def _append_evaluations_md(model: str, hyperparams: str, epoch_str: str, val_mse_str: str, metrics: dict, scaler_type: str = "standard", dur: str = "N/A") -> None:
     month_str = datetime.now().strftime("%m")[1:]
     day_str = datetime.now().strftime("%d")
     time_str = datetime.now().strftime("%H:%M")
     rmse   = f"{metrics['RMSE [Nm]']:.4f}"
     mae    = f"{metrics['MAE [Nm]']:.4f}"
     maxerr = f"{metrics['Max Abs Error [Nm]']:.4f}"
+    scaler_abbr = {'standard' : 'std',
+                   'robust' : 'rob',
+                   'minmax:' : 'mm',
+                   'polynomial' : 'poly',
+                   'power' : 'pow',
+                   'quantile' : 'quant'}
+    #scaler = scaler_abbr[scaler_type]
+
     model_fill = (10-len(model))*" "
-    scaler_type_fill = (10-len(scaler_type))*" "
+    #scaler_type_fill = (5-len(scaler))*" "
     hyperparams_fill = (35-len(hyperparams))*" "
     epoch_fill = (3-len(epoch_str))*" "
-
+    dur_fill = (6-len(dur))*" "
+    
     row = (
         f"| {day_str}/{month_str} {time_str} | {model}{model_fill} | {rmse}  | {mae} | {maxerr}  "
-        f"| {epoch_str}{epoch_fill} | {val_mse_str} "
+        f"| {epoch_str}{epoch_fill} | {val_mse_str} | {dur}{dur_fill}"
         f"| {config.USE_MAIN}/{config.USE_CRASHES}/{config.USE_OTHER}   "
         f"| {config.USE_tStep}/{config.USE_TMS}/{config.USE_PMS}/{config.USE_PLC} "
-        f"| {config.SMOOTH_ACCEL}   | {scaler_type}{scaler_type_fill} "
+        f"| {config.SMOOTH_ACCEL}   | {scaler_type} "
         f"| {_get_excluded_features()} | {hyperparams}{hyperparams_fill} |\n"
     )
 
@@ -425,6 +439,110 @@ def _append_evaluations_md(model: str, hyperparams: str, epoch_str: str, val_mse
 
     _MD_PATH.write_text(content, encoding="utf-8")
     print(f"Results appended to {_MD_PATH}")
+
+
+# ── CSV logging ───────────────────────────────────────────────────────────────
+
+_CSV_PATH           = config.PROJECT_ROOT / "Evaluations.csv"
+_ENSEMBLES_CSV_PATH = config.PROJECT_ROOT / "Evaluations_ensembles.csv"
+
+_CSV_FIELDNAMES = [
+    "Date", "Model", "RMSE", "MAE", "Max_Err", "Ep", "Val_MSE", "Dur",
+    "Train_Main", "Train_Crashes", "Train_Other",
+    "Eval_Main",  "Eval_Crashes",  "Eval_Other",
+    "Train_tStep", "Train_TMS", "Train_PMS", "Train_PLC",
+    "Eval_tStep",  "Eval_TMS",  "Eval_PMS",  "Eval_PLC",
+    "Smooth", "Scaler", "Excluded_Features", "Window_Length",
+    "Hyperparams", "Notes", "Section", "Use_Best",
+]
+
+_ENSEMBLES_CSV_FIELDNAMES = [
+    "Date", "Models", "RMSE", "MAE", "Max_Err",
+    "Train_Main", "Train_Crashes", "Train_Other",
+    "Eval_Main",  "Eval_Crashes",  "Eval_Other",
+    "Train_tStep", "Train_TMS", "Train_PMS", "Train_PLC",
+    "Eval_tStep",  "Eval_TMS",  "Eval_PMS",  "Eval_PLC",
+    "Smooth", "Scaler", "Excluded_Features", "Window_Length",
+    "Hyperparams", "Notes", "Section", "Use_Best",
+]
+
+
+def _csv_date() -> str:
+    now = datetime.now()
+    return f"{now.strftime('%d')}/{now.strftime('%m')[1:]} {now.strftime('%H:%M')}"
+
+
+def _data_flags() -> dict:
+    return {
+        "Train_Main": config.USE_MAIN,    "Train_Crashes": config.USE_CRASHES,
+        "Train_Other": config.USE_OTHER,
+        "Eval_Main":  config.USE_MAIN,    "Eval_Crashes":  config.USE_CRASHES,
+        "Eval_Other": config.USE_OTHER,
+        "Train_tStep": config.USE_tStep,  "Train_TMS": config.USE_TMS,
+        "Train_PMS":   config.USE_PMS,    "Train_PLC": config.USE_PLC,
+        "Eval_tStep":  config.USE_tStep,  "Eval_TMS":  config.USE_TMS,
+        "Eval_PMS":    config.USE_PMS,    "Eval_PLC":  config.USE_PLC,
+    }
+
+
+def _append_evaluations_csv(model_type: str, hyperparams: str, epoch, val_mse,
+                             metrics: dict, scaler_type: str, dur: str = "N/A") -> None:
+    use_best = getattr(config, f"USE_BEST_{model_type.upper()}", False)
+    row = {
+        "Date":    _csv_date(),
+        "Model":   model_type.upper(),
+        "RMSE":    f"{metrics['RMSE [Nm]']:.4f}",
+        "MAE":     f"{metrics['MAE [Nm]']:.4f}",
+        "Max_Err": f"{metrics['Max Abs Error [Nm]']:.4f}",
+        "Ep":      epoch,
+        "Val_MSE": f"{val_mse:.6f}",
+        "Dur":     dur,
+        **_data_flags(),
+        "Smooth":             config.SMOOTH_ACCEL,
+        "Scaler":             scaler_type,
+        "Excluded_Features":  _get_excluded_features(),
+        "Window_Length":      _get_seq_len(model_type),
+        "Hyperparams":        hyperparams,
+        "Notes":              "",
+        "Section":            model_type.upper(),
+        "Use_Best":           use_best,
+    }
+    write_header = not _CSV_PATH.exists()
+    with open(_CSV_PATH, "a", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=_CSV_FIELDNAMES)
+        if write_header:
+            writer.writeheader()
+        writer.writerow(row)
+    print(f"Results appended to {_CSV_PATH.name}")
+
+
+def _append_evaluations_ensembles_csv(model_names: list[str], hyperparams: str,
+                                      metrics: dict, scaler_label: str) -> None:
+    row = {
+        "Date":   _csv_date(),
+        "Models": "/".join(n.upper() for n in model_names),
+        "RMSE":    f"{metrics['RMSE [Nm]']:.4f}",
+        "MAE":     f"{metrics['MAE [Nm]']:.4f}",
+        "Max_Err": f"{metrics['Max Abs Error [Nm]']:.4f}",
+        **_data_flags(),
+        "Smooth":             config.SMOOTH_ACCEL,
+        "Scaler":             scaler_label,
+        "Excluded_Features":  _get_excluded_features(),
+        "Window_Length":      "/".join(str(_get_seq_len(n)) for n in model_names),
+        "Hyperparams":        hyperparams,
+        "Notes":    "",
+        "Section":  "Ensembles",
+        "Use_Best": "/".join(
+            str(getattr(config, f"USE_BEST_{n.upper()}", False)) for n in model_names
+        ),
+    }
+    write_header = not _ENSEMBLES_CSV_PATH.exists()
+    with open(_ENSEMBLES_CSV_PATH, "a", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=_ENSEMBLES_CSV_FIELDNAMES)
+        if write_header:
+            writer.writeheader()
+        writer.writerow(row)
+    print(f"Results appended to {_ENSEMBLES_CSV_PATH.name}")
 
 
 # ── Best-model persistence ────────────────────────────────────────────────────
@@ -450,38 +568,35 @@ def _maybe_save_best_single(model_type: str, rmse: float) -> None:
     _BEST_CKPT_DIR.mkdir(parents=True, exist_ok=True)
     _BEST_RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 
+    scaler = _scaler_for(model_type)
+    key    = f"{model_type}_{scaler}"
+
     best = _load_best_rmse(_BEST_RMSE_MODELS)
-    prev = best.get(model_type, float("inf"))
+    prev = best.get(key, float("inf"))
     if rmse >= prev:
         print(f"  {model_type.upper()} RMSE {rmse:.4f} Nm did not beat best {prev:.4f} Nm — not saved.")
         return
 
-    best[model_type] = rmse
+    best[key] = rmse
     _BEST_RMSE_MODELS.write_text(json.dumps(best, indent=2))
 
-    _FALLBACKS = {
-        f"scaler_X_{model_type}.pkl":       "scaler_X.pkl",
-        f"scaler_y_{model_type}.pkl":       "scaler_y.pkl",
-        f"feature_names_{model_type}.npy":  "feature_names.npy",
-    }
-    for dst_name in [f"best_model_{model_type}.pt",
-                     f"scaler_X_{model_type}.pkl",
-                     f"scaler_y_{model_type}.pkl",
-                     f"feature_names_{model_type}.npy"]:
+    for dst_name in [f"best_model_{model_type}_{scaler}.pt",
+                     f"scaler_X_{model_type}_{scaler}.pkl",
+                     f"scaler_y_{model_type}_{scaler}.pkl",
+                     f"feature_names_{model_type}_{scaler}.npy"]:
         src = config.CHECKPOINT_DIR / dst_name
-        if not src.exists() and dst_name in _FALLBACKS:
-            src = config.CHECKPOINT_DIR / _FALLBACKS[dst_name]
         if src.exists():
             shutil.copy2(src, _BEST_CKPT_DIR / dst_name)
         else:
             print(f"  Warning: {dst_name} not found in checkpoints/ — skipping.")
-    for stem in [f"metrics_{model_type}.csv",
-                 f"timeseries_{model_type}.png",
-                 f"error_hist_{model_type}.png"]:
+    for stem in [f"metrics_{model_type}_{scaler}.csv",
+                 f"timeseries_{model_type}_{scaler}.png",
+                 f"error_hist_{model_type}_{scaler}.png",
+                 f"loss_history_{model_type}_{scaler}.csv"]:
         src = config.RESULTS_DIR / stem
         if src.exists():
             shutil.copy2(src, _BEST_RESULTS_DIR / stem)
-    print(f"  New best {model_type.upper()}: {rmse:.4f} Nm (prev {prev:.4f}) — copied to best_models/")
+    print(f"  New best {model_type.upper()} ({scaler}): {rmse:.4f} Nm (prev {prev:.4f}) — copied to best_models/")
 
 
 def _maybe_save_best_ensemble(model_names: list[str], rmse: float, suffix: str) -> None:
@@ -513,37 +628,52 @@ def _maybe_save_best_ensemble(model_names: list[str], rmse: float, suffix: str) 
 # ── Public evaluation functions ───────────────────────────────────────────────
 
 def evaluate_single(model_type: str, device: torch.device,
-                    test_loader=None, scaler_y=None) -> None:
-    if test_loader is None or scaler_y is None:
-        scaler_X, scaler_y = _load_model_scalers(model_type)
-        test_loader = _build_test_loader(scaler_X, scaler_y)
+                    test_loader=None, scaler_y=None, dur: str = "N/A") -> None:
     config.RESULTS_DIR.mkdir(exist_ok=True)
     model, best_epoch, best_val, ckpt_cfg = load_checkpoint(model_type, device)
     print(f"Loaded {model_type.upper()} checkpoint (epoch {best_epoch}, val MSE {best_val:.6f})")
+
+    if test_loader is None or scaler_y is None:
+        scaler_X, scaler_y = _load_model_scalers(model_type)
+        test_loader = _build_test_loader(scaler_X, scaler_y, seq_len=ckpt_cfg.get("seq_len"))
 
     print("Running inference …")
     y_pred_sc, y_true_sc = run_inference(model, test_loader, device)
     y_pred = _inverse(scaler_y, y_pred_sc)
     y_true = _inverse(scaler_y, y_true_sc)
 
+    scaler  = _scaler_for(model_type)
     metrics = compute_metrics(y_true, y_pred)
     _print_metrics_table({model_type.upper(): metrics})
     _save_metrics_csv(
-        config.RESULTS_DIR / f"metrics_{model_type}.csv",
+        config.RESULTS_DIR / "metrics" / "singular" / f"metrics_{model_type}_{scaler}.csv",
         {model_type.upper(): metrics},
     )
     plot_timeseries(y_true, y_pred,
-                    save_path=config.RESULTS_DIR / f"timeseries_{model_type}.png")
+                    save_path=config.RESULTS_DIR / "timeseries_plots" / "singular" / f"timeseries_{model_type}_{scaler}.png")
     plot_error_hist(y_true, y_pred,
-                    save_path=config.RESULTS_DIR / f"error_hist_{model_type}.png")
+                    save_path=config.RESULTS_DIR / "error_hist_plots" / "singular" / f"error_hist_{model_type}_{scaler}.png")
+    hp = _format_hyperparams(model_type, ckpt_cfg)
     _append_evaluations_md(
         model=model_type.upper(),
-        hyperparams=_format_hyperparams(model_type, ckpt_cfg),
+        hyperparams=hp,
         epoch_str=str(best_epoch),
         val_mse_str=f"{best_val:.6f}",
         metrics=metrics,
+        scaler_type=scaler,
+        dur=dur,
     )
-    _maybe_save_best_single(model_type, metrics["RMSE [Nm]"])
+    _append_evaluations_csv(
+        model_type=model_type,
+        hyperparams=hp,
+        epoch=best_epoch,
+        val_mse=best_val,
+        metrics=metrics,
+        scaler_type=scaler,
+        dur=dur,
+    )
+    if config.SAVE_BEST == True:
+        _maybe_save_best_single(model_type, metrics["RMSE [Nm]"])
 
 
 def evaluate_ensemble(model_names: list[str], device: torch.device) -> None:
@@ -557,12 +687,13 @@ def evaluate_ensemble(model_names: list[str], device: torch.device) -> None:
         print(f"Loaded {name.upper()} checkpoint (epoch {epoch}, val MSE {val:.6f})")
 
     print("Running inference …")
+    max_seq_len = max(_get_seq_len(n) for n in model_names)
     nm_preds: dict[str, np.ndarray] = {}
     y_true = None
     for name, m in models.items():
         scaler_X, scaler_y = _load_model_scalers(name)
-        test_loader = _build_test_loader(scaler_X, scaler_y)
-        p_sc, y_true_sc = run_inference(m, test_loader, device)
+        test_loader = _build_test_loader(scaler_X, scaler_y, seq_len=max_seq_len)
+        p_sc, y_true_sc = run_inference(m, test_loader, device, model_seq_len=_get_seq_len(name))
         nm_preds[name] = _inverse(scaler_y, p_sc)
         if y_true is None:
             y_true = _inverse(scaler_y, y_true_sc)
@@ -575,20 +706,30 @@ def evaluate_ensemble(model_names: list[str], device: torch.device) -> None:
     rows["Ensemble"] = compute_metrics(y_true, y_ens)
     _print_metrics_table(rows)
 
-    suffix = "_".join(model_names)
-    _save_metrics_csv(config.RESULTS_DIR / f"metrics_ensemble_{suffix}.csv", rows)
+    suffix       = "_".join(model_names)
+    scaler_label = "/".join(_scaler_for(n) for n in model_names)
+    hp = "/".join(f"{n.upper()}({_format_hyperparams(n, ckpt_cfgs[n])})" for n in model_names)
+    _save_metrics_csv(config.RESULTS_DIR / "metrics" / "ensembles" / f"metrics_ensemble_{suffix}.csv", rows)
     plot_timeseries_ensemble(y_true, preds, y_ens,
-                             save_path=config.RESULTS_DIR / f"timeseries_ensemble_{suffix}.png")
+                             save_path=config.RESULTS_DIR / "timeseries_plots" / "ensembles" / f"timeseries_ensemble_{suffix}.png")
     plot_error_hist_ensemble(y_true, preds, y_ens,
-                             save_path=config.RESULTS_DIR / f"error_hist_ensemble_{suffix}.png")
+                             save_path=config.RESULTS_DIR / "error_hist_plots" / "ensembles" / f"error_hist_ensemble_{suffix}.png")
     _append_evaluations_md(
         model="/".join(n.upper() for n in model_names),
-        hyperparams="/".join(f"{n.upper()}({_format_hyperparams(n, ckpt_cfgs[n])})" for n in model_names),
+        hyperparams=hp,
         epoch_str="---",
         val_mse_str=8 * "-",
         metrics=rows["Ensemble"],
+        scaler_type=scaler_label,
     )
-    _maybe_save_best_ensemble(model_names, rows["Ensemble"]["RMSE [Nm]"], suffix)
+    _append_evaluations_ensembles_csv(
+        model_names=model_names,
+        hyperparams=hp,
+        metrics=rows["Ensemble"],
+        scaler_label=scaler_label,
+    )
+    if config.SAVE_BEST == True:
+        _maybe_save_best_ensemble(model_names, rows["Ensemble"]["RMSE [Nm]"], suffix)
 
 
 # ── Main ──────────────────────────────────────────────────────────────────────

@@ -9,29 +9,24 @@ Criterion: worst-profile RMSE across the four held-out profile test sets.
 |--------|---------|
 | All-four | 173,044 |
 | No-PLC | 134,969 |
-| PMS-only | 38,075 |
 
 ### Per-profile RMSE [Nm]
 
 | Recipe | Arch | PLC | PMS | TMS | tStep | Combined |
 |--------|------|-----|-----|-----|-------|----------|
 | All-four | MLP | 4.886 | 3.121 | 4.780 | 0.510 | 3.536 |
-| All-four | GRU | 4.503 | 2.952 | 4.638 | 0.388 | 3.340 |
-| All-four | WH | 3.974 | 3.022 | 5.241 | 1.666 | 3.530 |
+| All-four | GRU | 4.553 | 2.968 | 4.571 | 0.380 | 3.337 |
+| All-four | WH | 4.212 | 2.974 | 4.765 | 0.618 | 3.311 |
 | No-PLC | MLP | 4.396 | 3.443 | 5.136 | 1.507 | 3.664 |
 | No-PLC | GRU | 4.664 | 2.834 | 4.550 | 0.298 | 3.336 |
-| No-PLC | WH | 4.014 | 3.046 | 5.424 | 1.553 | 3.587 |
-| PMS-only | MLP | 4.136 | 3.324 | 11.742 | 2.804 | 6.259 |
-| PMS-only | GRU | 4.856 | 2.810 | 6.253 | 1.896 | 4.091 |
-| PMS-only | WH | 3.982 | 3.036 | 14.830 | 2.235 | 7.453 |
+| No-PLC | WH | 4.304 | 2.995 | 4.742 | 0.520 | 3.328 |
 
 ### Worst-profile RMSE per recipe (decision criterion)
 
 | Recipe | MLP worst | GRU worst | WH worst |
 |--------|-----------|-----------|----------|
-| All-four | 4.886 (PLC) | 4.638 (TMS) | 5.241 (TMS) |
-| No-PLC | 5.136 (TMS) | 4.664 (PLC) | 5.424 (TMS) |
-| PMS-only | 11.742 (TMS) | 6.253 (TMS) | 14.830 (TMS) |
+| All-four | 4.886 (PLC) | 4.571 (TMS) | 4.765 (TMS) |
+| No-PLC | 5.136 (TMS) | 4.664 (PLC) | 4.742 (TMS) |
 
 ### Architecture-best recipe
 
@@ -39,8 +34,18 @@ Criterion: worst-profile RMSE across the four held-out profile test sets.
 |------|-------------|
 | MLP | All-four |
 | GRU | All-four |
-| WH | All-four |
+| WH | No-PLC |
 
 ### Verdict
 
-**All-four wins worst-profile RMSE for all 3 architectures.**
+**Keep all-four: wins worst-profile RMSE on 2/3 architectures.**
+
+### Checkpoint replacement
+
+No-PLC checkpoints copied to `checkpoints/best_models/` for: WH.
+
+New headline combined RMSE:
+
+| Arch | Combined RMSE [Nm] |
+|------|--------------------|
+| WH | 3.328 |

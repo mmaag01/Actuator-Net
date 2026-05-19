@@ -20,7 +20,7 @@ def create_scaler(scaler_type: str = None):
     Polynomial returns a Pipeline(PolynomialFeatures → StandardScaler) so the
     output is always zero-mean/unit-variance regardless of degree.
     """
-    scaler_type = (scaler_type or getattr(config, 'SCALER_TYPE', 'standard')).lower()
+    scaler_type = (scaler_type or 'standard').lower()
     params = getattr(config, 'SCALER_PARAMS', {}).get(scaler_type, {})
 
     if scaler_type == 'polynomial':
@@ -58,6 +58,13 @@ def get_feature_names_out(scaler, original_names: list) -> list:
 
 
 # ── Data loading helpers ───────────────────────────────────────────────────────
+def _get_scaler(model_type: str) -> str:
+    """Return the scaler type configured for this architecture."""
+    return getattr(config, f"SCALER_{model_type.upper()}", "standard")
+
+def _get_seq_len(model_type: str) -> int:
+    """Return the window length configured for this architecture."""
+    return getattr(config, f"SEQ_LEN_{model_type.upper()}", 20)
 
 def _get_feature_cols():
     cols = list(config.FEATURE_COLS)
@@ -171,7 +178,7 @@ class ActuatorDataset(Dataset):
 
 def build_datasets(save_scalers: bool = True,
                     scaler_X=None, scaler_y=None, 
-                    scaler_type: str = None):
+                    scaler_type: str = None, seq_len: int = None):
     """Load data, split, normalise, and build sliding-window datasets.
 
     Parameters
@@ -191,7 +198,6 @@ def build_datasets(save_scalers: bool = True,
     """
     feature_cols = _get_feature_cols()
     target_col   = config.TARGET_COL
-    seq_len      = config.SEQ_LEN
 
     dfs = _load_dataframes()
 
@@ -251,20 +257,25 @@ def build_datasets(save_scalers: bool = True,
 
 
 def get_dataloaders(batch_size: int = None, save_scalers: bool = True,
-                    scaler_X=None, scaler_y=None, scaler_type: str = None):
+                    scaler_X=None, scaler_y=None, scaler_type: str = None, seq_len: int = None):
     """Convenience wrapper — returns DataLoaders, fitted scalers, and feature names."""
     if batch_size is None:
         batch_size = config.BATCH_SIZE
+    if seq_len is None:
+        seq_len = config.SEQ_LEN
 
     train_ds, val_ds, test_ds, scaler_X, scaler_y, feature_names = build_datasets(
         save_scalers=save_scalers,
         scaler_X=scaler_X,
         scaler_y=scaler_y,
         scaler_type=scaler_type,
+        seq_len=seq_len,
     )
 
+    g = torch.Generator()
+    g.manual_seed(config.SEED)
     train_loader = TorchDataLoader(train_ds, batch_size=batch_size,
-                                   shuffle=True, drop_last=True)
+                                   shuffle=True, drop_last=True, generator=g)
     val_loader   = TorchDataLoader(val_ds,   batch_size=batch_size, shuffle=False)
     test_loader  = TorchDataLoader(test_ds,  batch_size=batch_size, shuffle=False)
 

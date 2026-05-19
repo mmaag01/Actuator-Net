@@ -16,8 +16,10 @@ USE_CRASHES = True
 USE_OTHER   = True
 
 USE_BEST_MLP = True
-USE_BEST_GRU = False
-USE_BEST_WH  = False
+USE_BEST_GRU = True
+USE_BEST_WH  = True
+
+SAVE_BEST = True
 
 # Toggle which profile types are included in the loaded data.
 # Disabling a type reduces training diversity for that regime.
@@ -26,8 +28,8 @@ USE_PLC             = True
 USE_PMS             = True
 USE_TMS             = True
 USE_tStep           = True
-USE_tStep_CmdErrs   = False
-USE_Misc            = False
+USE_tStep_CmdErrs   = USE_tStep
+USE_Misc            = False #def
 
 # If True, subtracts the mean of the first N samples from position/torque
 # signals to remove sensor offset. Not needed for current data.
@@ -45,21 +47,20 @@ FEATURE_COLS    = ['torDes', 'posDes', 'velDes', 'posAct',
                    'i', 'torEst', 'torKdEst', 'kd', 'i2t', 't']
 
 TARGET_COL = 'torAct'
-
 # Each flag includes (+True) or drops (+False) the named feature.
 # Ablation study (Test / Prompt 4) showed:
 #   - i (current) is the most important single feature; removing it raises hold RMSE ~30%.
 #   - torEst carries partial state history and meaningfully reduces overall RMSE.
 #   - torKdEst, kd, i2t provided negligible lift and are off by default.
 #   - t (timestamp) leaks absolute time and should stay off unless you have a specific reason.
-INCLUDE_torEst   = True    # estimated torque — carries partial hold-state history (Prompt 4)
-INCLUDE_I2T      = False   # thermal accumulation proxy — negligible lift (Prompt 4)
 INCLUDE_curr     = True    # motor current — single most important feature (Prompt 4)
-INCLUDE_torKdEst = False   # Kd contribution to torEst — negligible lift (Prompt 4)
-
-INCLUDE_kd       = False   # derivative gain value — negligible lift (Prompt 4)
+INCLUDE_torEst   = True    # estimated torque — carries partial hold-state history (Prompt 4)
 INCLUDE_posDes   = True    # desired position — removing this hurts transition RMSE (Prompt 4)
 INCLUDE_accelAct = True    # actual acceleration — smoothed by SG filter below (Test 3)
+
+INCLUDE_I2T      = False   # thermal accumulation proxy — negligible lift (Prompt 4)
+INCLUDE_torKdEst = False   # Kd contribution to torEst — negligible lift (Prompt 4)
+INCLUDE_kd       = False   # derivative gain value — negligible lift (Prompt 4)
 INCLUDE_t        = False   # timestamp — introduces absolute-time leakage if enabled
 
 N_FEATURES = (len(FEATURE_COLS)
@@ -81,10 +82,12 @@ N_FEATURES = (len(FEATURE_COLS)
 #          'power' (Yeo-Johnson, Gaussianises skewed features),
 #          'polynomial' (expands features then applies StandardScaler).
 # Not yet systematically swept; 'power' and 'minmax' performed similarly in spot checks.
-SCALER_TYPE     = 'standard'
+SCALER_MLP     = 'standard'
+SCALER_GRU     = 'quantile' # 'minmax'
+SCALER_WH      = 'standard' # 'power'
 FIT_NEW_SCALERS = True
 
-# Polynomial expansion settings (only used when SCALER_TYPE = 'polynomial').
+# Polynomial expansion settings (only used when SCALER_<ARCH> = 'polynomial').
 # Higher POLY_DEGREE increases feature count combinatorially — can cause memory issues.
 POLY_DEGREE           = 2      # 2 = quadratic cross-terms; 3 adds cubics
 POLY_INTERACTION_ONLY = False  # True = only cross-terms (no x², x³); reduces feature count
@@ -107,7 +110,10 @@ SCALER_PARAMS = {
 # SEQ_LEN sweep (Prompt 2.8b) found hold RMSE decreases monotonically up to
 # ~325 with diminishing returns beyond that. Memory and training time scale
 # linearly with SEQ_LEN for MLP; quadratically for GRU at long sequences.
-SEQ_LEN = 30
+SEQ_LEN = 30 # GRU: 75/20, MLP: 20
+SEQ_LEN_MLP = 20
+SEQ_LEN_GRU = 15 #25
+SEQ_LEN_WH = 25 #20
 
 
 # ── MLP hyperparameters ───────────────────────────────────────────────────────
@@ -124,7 +130,7 @@ MLP_N_LAYERS    = 3    # depth; more layers capture more abstract patterns
 # from longer SEQ_LEN than from a larger hidden size.
 # Dropout helps when the model overfits (val loss >> train loss); currently 0.
 GRU_HIDDEN_SIZE = 32    # hidden state size; larger = more memory capacity
-GRU_N_LAYERS    = 3     # stacked GRU depth; >4 rarely helps and slows training
+GRU_N_LAYERS    = 4     # stacked GRU depth; >4 rarely helps and slows training
 GRU_DROPOUT     = 0.0   # applied between GRU layers; increase if overfitting
 
 
@@ -136,9 +142,9 @@ GRU_DROPOUT     = 0.0   # applied between GRU layers; increase if overfitting
 # forces a 2nd-order stable parametrisation via sigmoid — safer for training).
 # Not formally swept; increasing WH_CHANNELS or WH_MLP_HIDDEN is the first
 # lever to pull if the model underfits.
-WH_CHANNELS   = 8     # parallel channels through both G-blocks; more = more expressive
-WH_NA         = 3     # denominator (pole) order — ignored when WH_STABLE=True
-WH_NB         = 3     # numerator (zero) order  — ignored when WH_STABLE=True
+WH_CHANNELS   = 8    # parallel channels through both G-blocks; more = more expressive
+WH_NA         = 2     # denominator (pole) order — ignored when WH_STABLE=True
+WH_NB         = 2     # numerator (zero) order  — ignored when WH_STABLE=True
 WH_MLP_HIDDEN = 32    # hidden neurons in the inter-block static nonlinearity
 WH_STABLE     = True  # enforces stable poles via sigmoid reparametrisation; keep True
 
@@ -157,21 +163,21 @@ ONE_CYCLE_MAX_LR = 1e-3   # peak LR for MLP/GRU OneCycleLR schedule
 
 # MAX_EPOCHS is a ceiling; early stopping (PATIENCE) usually terminates before.
 # Increasing MAX_EPOCHS is safe — it only matters if PATIENCE is also raised.
-MAX_EPOCHS = 200
+MAX_EPOCHS = 500
 
 # Number of epochs without val MSE improvement before training stops.
 # Too low = stops before convergence; too high = wastes time after plateau.
 # Current value of 20 has worked well across all architectures.
-PATIENCE = 20
+PATIENCE = 20 #30
 
 # Clips the global gradient L2 norm to this value before each optimizer step.
 # Prevents exploding gradients, especially important for GRU.
 # Values between 0.5–5.0 are typical; 1.0 is a safe default.
-GRAD_CLIP_NORM = 1.0
+GRAD_CLIP_NORM = 1.0 #1.0
 
 # L2 weight penalty added to the loss (Adam weight_decay argument).
 # 0.0 = disabled. Increase to e.g. 1e-5 if the model overfits.
-WEIGHT_DECAY = 0.0
+WEIGHT_DECAY = 0.0 #1e-5
 
 # If True, trains on (torAct - torEst) and adds torEst back at inference.
 # Tested in Prompt 10 — converges faster but final RMSE is not meaningfully
@@ -201,4 +207,4 @@ SG_POLYORDER = 3       # polynomial degree fitted within the window; 3 = cubic
 # ── Reproducibility ───────────────────────────────────────────────────────────
 # Sets torch, numpy, and permutation-importance RNG seeds.
 # Change to run with a different random initialisation.
-SEED = 42
+SEED = 42 #

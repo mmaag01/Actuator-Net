@@ -17,7 +17,7 @@ import torch # type: ignore
 import torch.nn as nn # type: ignore
 
 import config
-from preprocessing import get_dataloaders, permutation_importance
+from preprocessing import get_dataloaders, _get_scaler, _get_seq_len
 from models import ActuatorGRU, WindowedMLP, WienerHammersteinNet
 
 
@@ -45,7 +45,7 @@ def get_device() -> torch.device:
 def build_model(model_type: str, n_features: int) -> nn.Module:
     if model_type == "mlp":
         return WindowedMLP(
-            seq_len=config.SEQ_LEN,
+            seq_len=config.SEQ_LEN_MLP,
             n_features=n_features,
             hidden_size=config.MLP_HIDDEN_SIZE,
             n_layers=config.MLP_N_LAYERS,
@@ -102,22 +102,24 @@ def eval_epoch(model, loader, criterion, device) -> float:
 
 def save_checkpoint(model, optimizer, epoch, val_loss, model_type, n_features):
     config.CHECKPOINT_DIR.mkdir(exist_ok=True)
+    scaler = _get_scaler(model_type)
+    seq_len = _get_seq_len(model_type)
     if model_type == "wh":
         model_config = {
-            "seq_len":     config.SEQ_LEN,
+            "seq_len":     seq_len,
             "n_features":  n_features,
             "n_channels":  config.WH_CHANNELS,
             "mlp_hidden":  config.WH_MLP_HIDDEN,
             "stable":      config.WH_STABLE,
-            "scaler_type": config.SCALER_TYPE,
+            "scaler_type": scaler,
         }
     else:
         model_config = {
-            "seq_len":     config.SEQ_LEN,
+            "seq_len":     seq_len,
             "n_features":  n_features,
             "hidden_size": config.MLP_HIDDEN_SIZE if model_type == "mlp" else config.GRU_HIDDEN_SIZE,
             "n_layers":    config.MLP_N_LAYERS    if model_type == "mlp" else config.GRU_N_LAYERS,
-            "scaler_type": config.SCALER_TYPE,
+            "scaler_type": scaler,
         }
     torch.save(
         {
@@ -128,7 +130,7 @@ def save_checkpoint(model, optimizer, epoch, val_loss, model_type, n_features):
             "model_type": model_type,
             "config": model_config,
         },
-        config.CHECKPOINT_DIR / f"best_model_{model_type}.pt",
+        config.CHECKPOINT_DIR / f"best_model_{model_type}_{scaler}.pt",
     )
 
 
@@ -182,22 +184,22 @@ def train_one(model_type: str, n_features: int, max_epochs: int, train_loader, v
                 print(f"\nEarly stopping triggered at epoch {epoch}.")
                 break
 
+    scaler = _get_scaler(model_type)
     config.RESULTS_DIR.mkdir(exist_ok=True)
-    history_path = config.RESULTS_DIR / f"loss_history_{model_type}.csv"
+    history_path = config.RESULTS_DIR / f"loss_history_{model_type}_{scaler}.csv"
     with open(history_path, "w", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["epoch", "train_mse", "val_mse"])
         writer.writerows(history)
 
-    print(f"\nBest val MSE : {best_val_loss:.6f}")
-    print(f"Loss history : {history_path}")
-    print(f"Checkpoint   : {config.CHECKPOINT_DIR / f'best_model_{model_type}.pt'}")
+    print(f"\nBest val MSE {best_val_loss:.6f}")
+    print(f"\nLoss history {history_path}")
+    print(f"Checkpoint   {config.CHECKPOINT_DIR / f'best_model_{model_type}_{scaler}.pt'}")
 
 
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 def main():
-    t_start = time.perf_counter()
     args = parse_args()
 
     torch.manual_seed(config.SEED)
@@ -205,31 +207,37 @@ def main():
 
     device = get_device()
     print(f"Device : {device}")
-    print(f"Scaler : {getattr(config, 'SCALER_TYPE', 'standard').upper()}")
-
-    print("Loading and preprocessing data …")
-    train_loader, val_loader, test_loader, scaler_X, scaler_y, feature_names = get_dataloaders(
-        batch_size=config.BATCH_SIZE, save_scalers=True
-    )
-    print(f"Elapsed Time: {(time.perf_counter()-t_start):.3f} s")
-    print(f"\nTrain Samples: {len(train_loader)}")
-    print(f"\nTest Samples: {len(test_loader)}")
-    print(f"\nValidation Samples: {len(val_loader)}")
-    print(f"\nWindow Size: {config.SEQ_LEN}")
-    n_features = len(feature_names)
-    print(f"\nFeatures ({n_features}): {feature_names}")
 
     from evaluate import evaluate_single
     for model_type in args.model:
+        scaler = _get_scaler(model_type)
+        seq_len = _get_seq_len(model_type)
         print(f"\n{'='*60}")
-        print(f"  Training: {model_type.upper()}")
+        print(f"  Training: {model_type.upper()} Scaler: {scaler} Window: {seq_len}")
         print(f"{'='*60}\n")
+
+        print("Loading and preprocessing data …")
+        t0 = time.perf_counter()
+        train_loader, val_loader, test_loader, scaler_X, scaler_y, feature_names = get_dataloaders(
+            batch_size=config.BATCH_SIZE, save_scalers=False, scaler_type=scaler, seq_len=seq_len,
+        )
+        n_features = len(feature_names)
+        t_data = time.perf_counter()-t0
+        print(f"Data loaded in {t_data:.2f} s  |  "
+              f"Features ({n_features}): {feature_names}\n")
+
+        t_train_start = time.perf_counter()
         train_one(model_type, n_features, config.MAX_EPOCHS, train_loader, val_loader, device)
-        joblib.dump(scaler_X, config.CHECKPOINT_DIR / f"scaler_X_{model_type}.pkl")
-        joblib.dump(scaler_y, config.CHECKPOINT_DIR / f"scaler_y_{model_type}.pkl")
-        np.save(config.CHECKPOINT_DIR / f"feature_names_{model_type}.npy", np.array(feature_names))
+
+        joblib.dump(scaler_X, config.CHECKPOINT_DIR / f"scaler_X_{model_type}_{scaler}.pkl")
+        joblib.dump(scaler_y, config.CHECKPOINT_DIR / f"scaler_y_{model_type}_{scaler}.pkl")
+        np.save(config.CHECKPOINT_DIR / f"feature_names_{model_type}_{scaler}.npy",
+                np.array(feature_names))
+        dur = time.perf_counter() - t_train_start
+        print(f"Model trained in {dur:.2f} s")
+
         print(f"\n--- Auto-evaluating {model_type.upper()} ---")
-        evaluate_single(model_type, device, test_loader, scaler_y)
+        evaluate_single(model_type, device, test_loader, scaler_y, dur=dur)
 
 
 if __name__ == "__main__":

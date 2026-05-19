@@ -160,3 +160,16 @@ idx=38180 not found in this evaluation split.
 
 Loading diagnostic: 100% of failures have zero |torDes| in the input window — the loading event precedes the SEQ_LEN=30 window, 
                     confirming that longer windows or state-carrier features are required.
+
+
+========================================================================
+[Prompt 16 — Training-recipe comparison: All-four vs No-PLC vs PMS-only]
+========================================================================
+Purpose: Determine whether excluding PLC from training data improves
+worst-profile RMSE, and whether PMS-only training is competitive.
+
+All-four      worst-profile: MLP: 4.886 (PLC)  GRU: 4.571 (TMS)  WH: 4.765 (TMS)
+No-PLC        worst-profile: MLP: 5.136 (TMS)  GRU: 4.664 (PLC)  WH: 4.742 (TMS)
+
+Verdict: Keep all-four: wins worst-profile RMSE on 2/3 architectures.
+
