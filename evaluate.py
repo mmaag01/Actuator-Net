@@ -18,11 +18,12 @@ from datetime import datetime
 
 import joblib
 import matplotlib.pyplot as plt
+import matplotlib.ticker as ticker
 import numpy as np
 import torch # type: ignore
 
 import config
-from preprocessing import get_dataloaders, _get_scaler, _get_seq_len
+from preprocessing import get_dataloaders, _get_scaler, _get_seq_len, _get_feature_cols
 from models import ActuatorGRU, WindowedMLP, WienerHammersteinNet
 
 
@@ -144,7 +145,7 @@ def _load_model_scalers(model_type: str):
     )
 
 
-def _build_test_loader(scaler_X, scaler_y, seq_len: int = None):
+def _build_test_loader(scaler_X, scaler_y, seq_len: int | None = None):
     _, _, test_loader, _, _, _ = get_dataloaders(
         save_scalers=False, scaler_X=scaler_X, scaler_y=scaler_y, seq_len=seq_len
     )
@@ -153,7 +154,7 @@ def _build_test_loader(scaler_X, scaler_y, seq_len: int = None):
 
 # ── Inference ─────────────────────────────────────────────────────────────────
 
-def run_inference(model, loader, device, model_seq_len: int = None):
+def run_inference(model, loader, device, model_seq_len: int | None = None):
     preds, targets = [], []
     with torch.no_grad():
         for X, y in loader:
@@ -248,48 +249,105 @@ def plot_error_hist(y_true, y_pred, save_path=None):
 
 # ── Ensemble plots ────────────────────────────────────────────────────────────
 
-# Fixed style per model name — ensemble always gets darkorange/solid.
 _MODEL_STYLE = {
-    "mlp": ("tomato",       ":"),
-    "gru": ("seagreen",     "--"),
-    "wh":  ("mediumpurple", "-."),
+    "mlp":      ("tomato",       "-"),
+    "gru":      ("seagreen",     "-"),
+    "wh":       ("mediumpurple", "-"),
+    "ensemble": ("darkorange",   "-"),
 }
 
 
 def plot_timeseries_ensemble(y_true, preds: dict[str, np.ndarray], y_ens,
                              hz=1000, window_s=5.0, save_path=None):
-    """preds: {model_name: y_pred_nm} for each individual model."""
+    """preds: {model_name: y_pred_nm} for each individual model.
+
+    Stacked layout: one block per entry (tall torque panel + short error panel).
+    """
+    entries = list(preds.items()) + [("ensemble", y_ens)]
+    n_plots = len(entries)
     n = int(window_s * hz)
     start, end = _worst_window(np.abs(y_ens - y_true), n)
     t = np.arange(n) / hz
 
-    fig, axes = plt.subplots(2, 1, figsize=(14, 6),
-                             gridspec_kw={"height_ratios": [3, 1]})
-    axes[0].plot(t, y_true[start:end], label="Measured $\\tau_{act}$",
-                 linewidth=1.2, color="steelblue")
-    for name, yp in preds.items():
-        color, ls = _MODEL_STYLE.get(name, ("grey", "--"))
-        axes[0].plot(t, yp[start:end], label=name.upper(),
-                     linewidth=0.9, linestyle=ls, color=color)
-    axes[0].plot(t, y_ens[start:end], label="Ensemble",
-                 linewidth=1.2, linestyle="-", color="darkorange")
-    axes[0].set_ylabel("Joint Torque [Nm]")
-    axes[0].set_title("Ensemble — Predicted vs. Measured (highest-error 5 s window)")
-    axes[0].legend()
+    height_ratios = [3, 1] * n_plots
+    
+    residuals_only = True
+    if residuals_only: fig, all_axes = plt.subplots(n_plots, 1, figsize=(14, 2 * n_plots))
+    else: fig, all_axes = plt.subplots(n_plots * 2, 1, figsize=(14, 4.5 * n_plots), gridspec_kw={"height_ratios": height_ratios})
 
-    for name, yp in preds.items():
-        color, ls = _MODEL_STYLE.get(name, ("grey", "--"))
-        axes[1].plot(t, yp[start:end] - y_true[start:end],
-                     linewidth=0.8, color=color, label=name.upper())
-    axes[1].plot(t, y_ens[start:end] - y_true[start:end],
-                 linewidth=0.8, color="darkorange", label="Ensemble")
-    axes[1].axhline(0, color="black", linewidth=0.6, linestyle="--")
-    axes[1].set_xlabel("Time [s]")
-    axes[1].set_ylabel("Error [Nm]")
-    axes[1].legend(fontsize=8)
+
+    for i, (name, yp) in enumerate(entries):
+        color, ls = _MODEL_STYLE[name]
+        label = "Ensemble" if name == "ensemble" else name.upper()
+        rmse  = float(np.sqrt(np.mean((yp - y_true) ** 2)))
+
+        win_rmse = float(np.sqrt(np.mean((yp[start:end] - y_true[start:end]) ** 2)))
+        win_peak = float(np.max(np.abs(yp[start:end] - y_true[start:end])))
+
+        if residuals_only is True:
+            ax = all_axes[i]
+            ax.plot(t, yp[start:end] - y_true[start:end], linewidth=0.8, color=color)
+            ax.axhline(0, color="black", linewidth=0.6, linestyle="--")
+            ax.set_title(
+                f"{label} — highest-error 5s window"
+                f"  |  5s RMSE: {win_rmse:.3f} Nm"
+                f"  |  5s Peak Max. Error: {win_peak:.3f} Nm"
+            )
+            ax.set_ylabel("Error [Nm]")
+            ax.yaxis.set_major_locator(ticker.MultipleLocator(10))
+            ax.set_xlim(0, window_s)
+            ax.set_xticks(np.arange(0, window_s + 0.1, 0.5))
+            if i == len(entries) - 1:  # Only show x-axis labels on the bottom block.
+                ax.tick_params(labelbottom=False)
+                ax.set_xlabel("Time [s]")
+            else:
+                ax.set_xticklabels([])
+            continue
+
+        ax_ts  = all_axes[i * 2]
+        ax_err = all_axes[i * 2 + 1]
+
+        ax_ts.plot(t, y_true[start:end], linewidth=1.2, color="black",
+                   label="Measured $\\tau_{act}$")
+        ax_ts.plot(t, yp[start:end], linewidth=1.0, linestyle=ls,
+                   color=color, label=f"{label} (RMSE {rmse:.3f} Nm)")
+        ax_ts.set_xlim(0, window_s)
+        ax_ts.set_xticks(np.arange(0, window_s + 0.1, 0.5))
+        ax_ts.set_ylabel("Joint Torque [Nm]")
+        ax_ts.set_title(
+            f"{label} — highest-error 5s window"
+            f"  |  5s RMSE: {win_rmse:.3f} Nm"
+            f"  |  5s Peak Max. Error: {win_peak:.3f} Nm"
+        )
+        ax_ts.legend(fontsize=10)
+        ax_err.sharex(ax_ts)
+        if i == len(entries) - 1:  # Only show x-axis labels on the bottom block.
+            ax_ts.tick_params(labelbottom=False)
+            ax_err.set_xlabel("Time [s]")
+        else:
+            ax_ts.set_xticklabels([])
+
+        ax_err.axhline(0, color="black", linewidth=0.6, linestyle="--")
+        ax_err.plot(t, yp[start:end] - y_true[start:end], linewidth=0.8, color=color)
+        ax_err.yaxis.set_major_locator(ticker.MultipleLocator(10))
+        ax_err.set_ylabel("Error [Nm]")
+
     fig.tight_layout()
+
+    shift = 0.006
+    if not residuals_only:
+        for i in range(n_plots):
+            ax_ts  = all_axes[i * 2]
+            ax_err = all_axes[i * 2 + 1]
+            p_ts  = ax_ts.get_position()
+            p_err = ax_err.get_position()
+            up = 2 * i * shift
+            ax_ts.set_position( [p_ts.x0,  p_ts.y0  + up - shift, p_ts.width,  p_ts.height])
+            ax_err.set_position([p_err.x0, p_err.y0 + up + shift, p_err.width, p_err.height])
+
+    plt.show()
     if save_path:
-        fig.savefig(save_path, dpi=150)
+        fig.savefig(save_path, dpi=150, bbox_inches="tight")
         print(f"Ensemble time-series plot saved to {save_path}")
     plt.close(fig)
 
@@ -304,7 +362,7 @@ def plot_error_hist_ensemble(y_true, preds: dict[str, np.ndarray], y_ens,
         axes = [axes]
 
     for ax, (name, yp) in zip(axes, entries):
-        color = "darkorange" if name == "ensemble" else _MODEL_STYLE.get(name, ("grey",))[0]
+        color, _ = _MODEL_STYLE[name]
         label = "Ensemble" if name == "ensemble" else name.upper()
         errors = yp - y_true
         ax.hist(errors, bins=120, edgecolor="none", color=color, alpha=0.8)
@@ -326,6 +384,80 @@ def plot_error_hist_ensemble(y_true, preds: dict[str, np.ndarray], y_ens,
 
 def _inverse(scaler_y, arr):
     return scaler_y.inverse_transform(arr.reshape(-1, 1)).ravel()
+
+
+def _regime_rmse(y_true: np.ndarray, y_pred: np.ndarray,
+                 loader, scaler_X,
+                 regime: tuple[str, str, str, float]) -> tuple[float, int]:
+    """RMSE restricted to test windows matching one regime condition.
+
+    regime: (label, feature_col, mode, threshold_df_units)
+      mode 'below': all trailing REGIME_WINDOW_LEN timesteps have |feat| < threshold
+      mode 'above': all trailing REGIME_WINDOW_LEN timesteps have |feat| >= threshold
+    Comparison in scaled space — monotone scalers preserve ordering.
+    Returns (rmse_nm, n_samples); (nan, 0) if feature excluded or no match.
+    """
+    _, feat_col, mode, thresh = regime
+    feat_cols = _get_feature_cols()
+    if feat_col not in feat_cols:
+        return float("nan"), 0
+
+    feat_idx = feat_cols.index(feat_col)
+    n_feat   = len(feat_cols)
+    window   = getattr(config, "REGIME_WINDOW_LEN", 1)
+
+    dummy = np.zeros((1, n_feat), dtype=np.float32)
+    dummy[0, feat_idx] = thresh
+    scaled_thresh = float(scaler_X.transform(dummy)[0, feat_idx])
+
+    # (N, window) — last `window` timesteps of each test window
+    feat_sc = np.concatenate([X[:, -window:, feat_idx].numpy() for X, _ in loader])
+    abs_feat = np.abs(feat_sc)
+    if mode == "below":
+        mask = (abs_feat < scaled_thresh).all(axis=1)
+    else:
+        mask = (abs_feat >= scaled_thresh).all(axis=1)
+
+    n = int(mask.sum())
+    if n == 0:
+        return float("nan"), 0
+    return float(np.sqrt(np.mean((y_pred[mask] - y_true[mask]) ** 2))), n
+
+
+def _compute_torque_stds(seq_len: int) -> np.ndarray:
+    """Rolling std of torAct at each test window's prediction step, in Nm.
+
+    Computed per file on the full signal (not just the test split) so that the
+    centered window has proper context at split boundaries.  Files are processed
+    separately to avoid cross-recording contamination.
+    """
+    import pandas as pd
+    from preprocessing import _load_dataframes
+
+    half   = getattr(config, "TORQUE_STD_HALF_WINDOW", 100)
+    window = 2 * half + 1
+
+    stds = []
+    for df in _load_dataframes():
+        n       = len(df)
+        n_train = int(n * config.TRAIN_RATIO)
+        n_val   = int(n * config.VAL_RATIO)
+
+        rolling_std = (
+            pd.Series(df[config.TARGET_COL].values)
+            .rolling(window, center=True, min_periods=1)
+            .std()
+            .fillna(0.0)
+            .values
+        )
+
+        # Prediction step of window i: original df index n_train+n_val+2*(seq_len-1)+i
+        start     = n_train + n_val + 2 * (seq_len - 1)
+        n_windows = n - start
+        if n_windows > 0:
+            stds.append(rolling_std[start:])
+
+    return np.concatenate(stds) if stds else np.array([], dtype=np.float32)
 
 
 def _save_metrics_csv(path, rows: dict[str, dict]):
@@ -615,10 +747,12 @@ def _maybe_save_best_ensemble(model_names: list[str], rmse: float, suffix: str) 
     best[key] = rmse
     _BEST_RMSE_ENSEMBLES.write_text(json.dumps(best, indent=2))
 
-    for stem in [f"metrics_ensemble_{suffix}.csv",
-                 f"timeseries_ensemble_{suffix}.png",
-                 f"error_hist_ensemble_{suffix}.png"]:
-        src = config.RESULTS_DIR / stem
+    for subdir, stem in [
+        ("metrics/ensembles",       f"metrics_ensemble_{suffix}.csv"),
+        ("timeseries_plots/ensembles", f"timeseries_ensemble_{suffix}.png"),
+        ("error_hist_plots/ensembles", f"error_hist_ensemble_{suffix}.png"),
+    ]:
+        src = config.RESULTS_DIR / subdir / stem
         if src.exists():
             shutil.copy2(src, _BEST_ENSEMBLE_DIR / stem)
     label = "/".join(m.upper() for m in model_names)
@@ -628,7 +762,7 @@ def _maybe_save_best_ensemble(model_names: list[str], rmse: float, suffix: str) 
 # ── Public evaluation functions ───────────────────────────────────────────────
 
 def evaluate_single(model_type: str, device: torch.device,
-                    test_loader=None, scaler_y=None, dur: str = "N/A") -> None:
+                    test_loader=None, scaler_y=None, scaler_X=None, dur: str = "N/A") -> None:
     config.RESULTS_DIR.mkdir(exist_ok=True)
     model, best_epoch, best_val, ckpt_cfg = load_checkpoint(model_type, device)
     print(f"Loaded {model_type.upper()} checkpoint (epoch {best_epoch}, val MSE {best_val:.6f})")
@@ -636,6 +770,8 @@ def evaluate_single(model_type: str, device: torch.device,
     if test_loader is None or scaler_y is None:
         scaler_X, scaler_y = _load_model_scalers(model_type)
         test_loader = _build_test_loader(scaler_X, scaler_y, seq_len=ckpt_cfg.get("seq_len"))
+    elif scaler_X is None:
+        scaler_X, _ = _load_model_scalers(model_type)
 
     print("Running inference …")
     y_pred_sc, y_true_sc = run_inference(model, test_loader, device)
@@ -645,14 +781,40 @@ def evaluate_single(model_type: str, device: torch.device,
     scaler  = _scaler_for(model_type)
     metrics = compute_metrics(y_true, y_pred)
     _print_metrics_table({model_type.upper(): metrics})
+
+    for regime in getattr(config, "EVAL_REGIMES", []):
+        if not getattr(config, f"USE_{regime[0].upper()}", True):
+            continue
+        rmse_val, n = _regime_rmse(y_true, y_pred, test_loader, scaler_X, regime)
+        if not np.isnan(rmse_val):
+            pct = 100.0 * n / len(y_true)
+            print(f"  Regime '{regime[0]}'  N={n} ({pct:.1f}%)  RMSE = {rmse_val:.4f} Nm")
+
+    seq_len     = ckpt_cfg.get("seq_len") or config.SEQ_LEN
+    torque_stds = _compute_torque_stds(seq_len)
+    if len(torque_stds) == len(y_true):
+        for name, lo, hi in getattr(config, "TORQUE_STD_REGIMES", []):
+            if not getattr(config, f"USE_{name.upper()}", True):
+                continue
+            mask = np.ones(len(y_true), dtype=bool)
+            if lo is not None:
+                mask &= torque_stds >= lo
+            if hi is not None:
+                mask &= torque_stds < hi
+            n = int(mask.sum())
+            if n > 0:
+                rmse_val = float(np.sqrt(np.mean((y_pred[mask] - y_true[mask]) ** 2)))
+                pct = 100.0 * n / len(y_true)
+                print(f"  Regime '{name}'  N={n} ({pct:.1f}%)  RMSE = {rmse_val:.4f} Nm")
+
     _save_metrics_csv(
         config.RESULTS_DIR / "metrics" / "singular" / f"metrics_{model_type}_{scaler}.csv",
         {model_type.upper(): metrics},
     )
-    plot_timeseries(y_true, y_pred,
-                    save_path=config.RESULTS_DIR / "timeseries_plots" / "singular" / f"timeseries_{model_type}_{scaler}.png")
-    plot_error_hist(y_true, y_pred,
-                    save_path=config.RESULTS_DIR / "error_hist_plots" / "singular" / f"error_hist_{model_type}_{scaler}.png")
+    #plot_timeseries(y_true, y_pred,
+    #                save_path=config.RESULTS_DIR / "timeseries_plots" / "singular" / f"timeseries_{model_type}_{scaler}.png")
+    #plot_error_hist(y_true, y_pred,
+    #                save_path=config.RESULTS_DIR / "error_hist_plots" / "singular" / f"error_hist_{model_type}_{scaler}.png")
     hp = _format_hyperparams(model_type, ckpt_cfg)
     _append_evaluations_md(
         model=model_type.upper(),
@@ -710,10 +872,10 @@ def evaluate_ensemble(model_names: list[str], device: torch.device) -> None:
     scaler_label = "/".join(_scaler_for(n) for n in model_names)
     hp = "/".join(f"{n.upper()}({_format_hyperparams(n, ckpt_cfgs[n])})" for n in model_names)
     _save_metrics_csv(config.RESULTS_DIR / "metrics" / "ensembles" / f"metrics_ensemble_{suffix}.csv", rows)
-    plot_timeseries_ensemble(y_true, preds, y_ens,
-                             save_path=config.RESULTS_DIR / "timeseries_plots" / "ensembles" / f"timeseries_ensemble_{suffix}.png")
-    plot_error_hist_ensemble(y_true, preds, y_ens,
-                             save_path=config.RESULTS_DIR / "error_hist_plots" / "ensembles" / f"error_hist_ensemble_{suffix}.png")
+    #plot_timeseries_ensemble(y_true, preds, y_ens,
+    #                         save_path=config.RESULTS_DIR / "timeseries_plots" / "ensembles" / f"timeseries_ensemble_{suffix}.png")
+    #plot_error_hist_ensemble(y_true, preds, y_ens,
+    #                         save_path=config.RESULTS_DIR / "error_hist_plots" / "ensembles" / f"error_hist_ensemble_{suffix}.png")
     _append_evaluations_md(
         model="/".join(n.upper() for n in model_names),
         hyperparams=hp,

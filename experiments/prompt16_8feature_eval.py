@@ -59,12 +59,11 @@ SUMMARY_CONC_TXT = PROJECT_ROOT / "prompts" / "SUMMARY+CONCLUSION.txt"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 PROFILES = ["tStep", "TMS", "PMS", "PLC"]
-REGIMES  = ["rest", "hold", "transition", "oscillation"]
+REGIMES  = ["rest", "transition", "oscillation"]
 
 ROLLING_WINDOW = 200
 OSC_STD  = 20.0
 REST_STD = 5.0
-HOLD_ABS = 10.0
 
 _REF_MODELS = ("mlp", "gru", "wh")
 
@@ -100,10 +99,8 @@ def classify_regimes(y_true: np.ndarray, file_labels: np.ndarray) -> np.ndarray:
     regimes = np.full(len(y_true), "transition", dtype=object)
     osc   = rstd > OSC_STD
     quiet = rstd < REST_STD
-    nz    = np.abs(y_true) > HOLD_ABS
-    regimes[quiet & nz]  = "hold"
-    regimes[quiet & ~nz] = "rest"
-    regimes[osc]         = "oscillation"
+    regimes[quiet] = "rest"
+    regimes[osc]   = "oscillation"
     return regimes
 
 

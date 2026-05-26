@@ -10,7 +10,7 @@ Scaler applies to `scaler_X` only; `scaler_y` is always StandardScaler.
 | Model | RMSE (Nm) | MAE (Nm) | Scaler   | Hyperparams                      |
 |-------|-----------|----------|----------|----------------------------------|
 | MLP   | 2.8652    | 1.7488   | standard | hidden=32, layers=3              |
-| GRU   | 2.8173    | 1.6737   | quantile | hidden=32, layers=4              |
+| GRU   | 2.7659    | 1.5743   | quantile | hidden=64, layers=4              |
 | WH    | 2.8254    | 1.6825   | standard | ch=8, mlp=32, ord=2, stable=True |
 
 ---
@@ -21,10 +21,17 @@ Equal-weight average of inverse-transformed predictions.
 
 | Combination    | RMSE (Nm)  | MAE (Nm) | Scalers                        |
 |----------------|------------|----------|--------------------------------|
-| MLP + GRU + WH | **2.6160** | 1.5271   | standard + quantile + standard |
-| MLP + GRU      | 2.6475     | 1.5684   | standard + quantile            |
-| GRU + WH       | 2.6503     | 1.5373   | quantile + standard            |
+| MLP + GRU + WH | **2.5789** | 1.5142   | standard + quantile + standard |
+| MLP + GRU      | 2.5931     | 1.5341   | standard + quantile            |
+| GRU + WH       | 2.6071     | 1.5236   | quantile + standard            |
 | MLP + WH       | 2.7196     | 1.6123   | standard + standard            |
+
+---
+
+Pairwise Pearson correlation of signed residuals:
+  corr(MLP, GRU) = 0.7000
+  corr(MLP, WH) = 0.8277
+  corr(GRU, WH) = 0.7384
 
 ---
 
@@ -169,7 +176,7 @@ per recipe per model.
 ### `experiments/per_profile_training_v2.py`
 **What it does:** Trains a separate model for each excitation profile
 (PLC / PMS / TMS / tStep) to establish a per-profile performance ceiling and
-check whether the generalised model is bottlenecked by any single profile.
+check whether the generalized model is bottlenecked by any single profile.
 
 **Plots produced:** Per-profile RMSE comparison saved to `experiments/outputs/`;
 per-profile checkpoints saved to `checkpoints/per_profile/`.

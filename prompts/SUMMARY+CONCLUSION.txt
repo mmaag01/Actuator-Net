@@ -728,3 +728,1235 @@ torDes drop has minor hold impact (WH: -3% on hold RMSE).
 i drop has minor osc impact (WH: +5% on osc RMSE).
 
 Thesis recommendation: Neither torDes nor i alone is strongly load-bearing: the model appears to distribute its reliance across many features, suggesting the 8-feature proprioceptive subset is nearly equivalent. The thesis should note the robustness of the model to individual feature removal and investigate whether further ablation (e.g., torEst) reveals a single dominant signal.
+
+========================================================================
+[Prompt 4 — Feature ablation (torDes, i)]
+========================================================================
+Purpose: Identify which features (torDes, i) MLP/GRU/WH actually rely on by dropping them one at a time and measuring regime-specific RMSE degradation.
+
+MLP results (RMSE / hold / osc):
+  Config A (baseline):        2.87 / 3.93 / 3.77
+  Config B (no torDes):       3.01 / 3.24 / 4.12
+  Config C (no i):            3.67 / 5.71 / 4.85
+  Config D (no torDes, no i): 3.53 / 5.51 / 4.38
+
+GRU results (RMSE / hold / osc):
+  Config A (baseline):        2.76 / 3.36 / 3.80
+  Config B (no torDes):       2.96 / 3.34 / 4.16
+  Config C (no i):            3.31 / 4.98 / 4.55
+  Config D (no torDes, no i): 3.24 / 5.32 / 4.25
+
+WH results (RMSE / hold / osc):
+  Config A (baseline):        2.83 / 3.95 / 3.68
+  Config B (no torDes):       2.95 / 3.85 / 3.82
+  Config C (no i):            3.59 / 3.85 / 4.33
+  Config D (no torDes, no i): 3.16 / 5.84 / 3.82
+
+ENSEMBLE results (RMSE / hold / osc):
+  Config A (baseline):        2.58 / 3.48 / 3.34
+  Config B (no torDes):       2.68 / 3.35 / 3.52
+  Config C (no i):            3.14 / 4.69 / 3.96
+  Config D (no torDes, no i): 3.11 / 5.42 / 3.79
+
+torDes drop has minor hold impact (MLP: -18% on hold RMSE).
+
+i drop has minor osc impact (MLP: +29% on osc RMSE).
+
+torDes drop has minor hold impact (GRU: -1% on hold RMSE).
+
+i drop has minor osc impact (GRU: +20% on osc RMSE).
+
+torDes drop has minor hold impact (WH: -3% on hold RMSE).
+
+i drop has minor osc impact (WH: +18% on osc RMSE).
+
+Thesis recommendation: Neither torDes nor i alone is strongly load-bearing: the model appears to distribute its reliance across many features, suggesting the 8-feature proprioceptive subset is nearly equivalent. The thesis should note the robustness of the model to individual feature removal and investigate whether further ablation (e.g., torEst) reveals a single dominant signal.
+
+========================================================================
+[Prompt 16 — Training-recipe comparison: All-four vs No-PLC vs PMS-only]
+========================================================================
+Purpose: Determine whether excluding PLC from training data improves
+worst-profile RMSE, and whether PMS-only training is competitive.
+
+All-four      worst-profile: MLP: 3.287 (TMS)  GRU: 3.160 (TMS)  WH: 3.337 (TMS)
+No-PLC        worst-profile: MLP: 3.389 (TMS)  GRU: 3.382 (PLC)  WH: 3.390 (TMS)
+
+Verdict: All-four wins worst-profile RMSE for all 3 architectures.
+
+
+========================================================================
+[Prompt 16 — Training-recipe comparison: All-four vs No-PLC vs PMS-only]
+========================================================================
+Purpose: Determine whether excluding PLC from training data improves
+worst-profile RMSE, and whether PMS-only training is competitive.
+
+All-four      worst-profile: MLP: 3.287 (TMS)  GRU: 3.160 (TMS)  WH: 3.337 (TMS)
+No-PLC        worst-profile: MLP: 3.389 (TMS)  GRU: 3.382 (PLC)  WH: 3.390 (TMS)
+
+Verdict: All-four wins worst-profile RMSE for all 3 architectures.
+
+
+========================================================================
+[Prompt 16 — Training-recipe comparison: All-four vs No-PLC vs PMS-only]
+========================================================================
+Purpose: Determine whether excluding PLC from training data improves
+worst-profile RMSE, and whether PMS-only training is competitive.
+
+All-four      worst-profile: MLP: 3.287 (TMS)  GRU: 3.160 (TMS)  WH: 3.337 (TMS)
+No-PLC        worst-profile: MLP: 3.389 (TMS)  GRU: 3.382 (PLC)  WH: 3.390 (TMS)
+
+Verdict: All-four wins worst-profile RMSE for all 3 architectures.
+
+
+========================================================================
+[Prompt 4 — Feature ablation (torEst, i)]
+========================================================================
+Purpose: Identify which features (torEst, i) MLP/GRU/WH actually rely on by dropping them one at a time and measuring regime-specific RMSE degradation.
+
+MLP results (RMSE / rest / osc):
+  Config A (baseline):        2.87 / 1.10 / 3.77
+  Config B (no torEst):       3.41 / 1.05 / 4.65
+  Config C (no i):            3.67 / 1.40 / 4.85
+  Config D (no torEst, no i): 29.23 / 8.13 / 52.94
+
+GRU results (RMSE / rest / osc):
+  Config A (baseline):        2.76 / 0.78 / 3.80
+  Config B (no torEst):       4.73 / 1.02 / 6.94
+  Config C (no i):            3.31 / 1.10 / 4.55
+  Config D (no torEst, no i): 35.10 / 7.55 / 64.67
+
+WH results (RMSE / rest / osc):
+  Config A (baseline):        2.83 / 0.91 / 3.68
+  Config B (no torEst):       3.85 / 1.20 / 5.40
+  Config C (no i):            3.59 / 2.39 / 4.33
+  Config D (no torEst, no i): 31.33 / 7.23 / 57.58
+
+ENSEMBLE results (RMSE / rest / osc):
+  Config A (baseline):        2.58 / 0.82 / 3.34
+  Config B (no torEst):       3.55 / 0.90 / 4.90
+  Config C (no i):            3.14 / 1.40 / 3.96
+  Config D (no torEst, no i): 29.38 / 5.87 / 54.25
+
+torEst drop has minor rest impact (MLP: -5% on rest RMSE).
+
+i drop has minor osc impact (MLP: +29% on osc RMSE).
+
+**torEst is load-bearing** (GRU: dropping torEst increases rest RMSE by 31%). The NN is learning the feed-forward error model — torEst is the primary signal.
+
+i drop has minor osc impact (GRU: +20% on osc RMSE).
+
+**torEst is load-bearing** (WH: dropping torEst increases rest RMSE by 32%). The NN is learning the feed-forward error model — torEst is the primary signal.
+
+i drop has minor osc impact (WH: +18% on osc RMSE).
+
+Thesis recommendation: torEst is the dominant signal: the feed-forward command carries the bulk of rest-regime information, so the NN is primarily learning the error on top of the open-loop command. The thesis should emphasize that the NN refines the feed-forward, with i as a secondary contributor that does not independently drive accuracy.
+
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+
+Shuffles each feature across test set, measures RMSE increase (Nm).
+Top 3 drivers: torEst, i, velErr.
+Importance range: 29.9039 to 0.0224 Nm.
+
+
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+[Permutation Feature Importance — MLP]
+=
+
+Shuffles each feature across test set, measures RMSE increase (Nm).
+Top 3 drivers: torEst, i, velErr.
+Importance range: 33.7691 to 0.0797 Nm.
+
+
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+[Permutation Feature Importance — GRU]
+=
+
+Shuffles each feature across test set, measures RMSE increase (Nm).
+Top 3 drivers: torEst, i, velAct.
+Importance range: 35.2696 to 0.0237 Nm.
+
+
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+[Permutation Feature Importance — WH]
+=
+
+Shuffles each feature across test set, measures RMSE increase (Nm).
+Top 3 drivers: torEst, i, velErr.
+Importance range: 38.3465 to 0.0298 Nm.
+
+
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+[Permutation Feature Importance — ALL]
+=
+
+Shuffles each feature across test set, measures RMSE increase (Nm).
+Top 3 drivers: torEst, i, velAct.
+Importance range: 32.1974 to 0.0304 Nm.
+

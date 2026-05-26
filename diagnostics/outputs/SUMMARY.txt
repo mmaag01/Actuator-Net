@@ -365,3 +365,110 @@ posErr                         |   0.0339
 posAct                         |   0.0291
 posDes                         |   0.0040
 
+
+========================================================================
+[Test 6 — Training-set regime distribution]
+========================================================================
+Training rows: 400,425   Test rows: 82,605
+Regime split (train | test):
+  rest           train=202,910 (50.67%)  test=37,686 (45.62%)
+  hold           train=  5,011 (1.25%)  test=   499 (0.60%)
+  transition     train=113,322 (28.30%)  test=21,934 (26.55%)
+  oscillation    train= 79,182 (19.77%)  test=22,486 (27.22%)
+
+Sustained-hold runs (>=500 ms):
+  Train: 0 runs, 0.0s total  [min=nans  med=nans  max=nans]
+  Test:  0 runs, 0.0s total  [min=nans  med=nans  max=nans]
+
+Thresholds: hold_frac<5% AND sustained_runs<20
+Verdict: Hold-deficient training set
+
+========================================================================
+[Permutation Feature Importance — GRU]
+========================================================================
+
+Feature                          | RMSE Increase (Nm)
+--------------------------------------------------
+torEst                         |  29.9039
+i                              |  21.4958
+velErr                         |  -1.3978
+posErr                         |   0.6153
+velAct                         |  -0.6015
+accelAct                       |   0.2291
+posDes                         |  -0.1618
+velDes                         |   0.1421
+posAct                         |  -0.0291
+torDes                         |   0.0224
+
+
+========================================================================
+[Permutation Feature Importance — MLP]
+========================================================================
+
+Feature                          | RMSE Increase (Nm)
+--------------------------------------------------
+torEst                         |  33.7691
+i                              |  23.8606
+velErr                         |   2.2152
+velAct                         |   1.9410
+posAct                         |   1.5600
+posErr                         |   1.4064
+velDes                         |   1.2566
+posDes                         |   0.7806
+accelAct                       |   0.4991
+torDes                         |   0.0797
+
+
+========================================================================
+[Permutation Feature Importance — GRU]
+========================================================================
+
+Feature                          | RMSE Increase (Nm)
+--------------------------------------------------
+torEst                         |  35.2696
+i                              |  22.5482
+velAct                         |   1.3339
+posAct                         |   0.6202
+velErr                         |   0.3054
+posErr                         |   0.2437
+accelAct                       |   0.1441
+posDes                         |   0.0986
+torDes                         |   0.0560
+velDes                         |   0.0237
+
+
+========================================================================
+[Permutation Feature Importance — WH]
+========================================================================
+
+Feature                          | RMSE Increase (Nm)
+--------------------------------------------------
+torEst                         |  38.3465
+i                              |  22.5259
+velErr                         |   2.4850
+velDes                         |   1.9631
+velAct                         |   1.7352
+accelAct                       |   0.7666
+posErr                         |   0.1912
+posAct                         |   0.1737
+torDes                         |   0.0881
+posDes                         |   0.0298
+
+
+========================================================================
+[Permutation Feature Importance — ALL]
+========================================================================
+
+Feature                          | RMSE Increase (Nm)
+--------------------------------------------------
+torEst                         |  32.1974
+i                              |  21.4548
+velAct                         |   0.9250
+velErr                         |   0.8521
+velDes                         |   0.5042
+posErr                         |   0.3312
+posAct                         |   0.3287
+accelAct                       |   0.2290
+posDes                         |   0.1384
+torDes                         |   0.0304
+

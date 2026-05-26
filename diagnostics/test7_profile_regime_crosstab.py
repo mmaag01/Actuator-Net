@@ -66,10 +66,9 @@ def _remove_section(path: Path, header_text: str) -> None:
 ROLLING_WINDOW_SAMPLES = 200
 OSCILLATION_STD_NM     = 20.0
 REST_STD_NM            = 5.0
-HOLD_ABS_TORQUE_NM     = 10.0
 
 PROFILES = ["PLC", "PMS", "TMS", "tStep"]
-REGIMES  = ["rest", "hold", "transition", "oscillation"]
+REGIMES  = ["rest", "transition", "oscillation"]
 
 PROFILE_CONTROL = {"PLC": "velocity", "PMS": "velocity",
                    "TMS": "torque",   "tStep": "torque"}
@@ -195,10 +194,8 @@ def classify_regimes(y_true: np.ndarray, file_name: np.ndarray) -> np.ndarray:
     regimes = np.full(len(y_true), "transition", dtype=object)
     oscill  = rstd > OSCILLATION_STD_NM
     quiet   = rstd < REST_STD_NM
-    nonzero = np.abs(y_true) > HOLD_ABS_TORQUE_NM
-    regimes[quiet & nonzero]  = "hold"
-    regimes[quiet & ~nonzero] = "rest"
-    regimes[oscill]           = "oscillation"
+    regimes[quiet]  = "rest"
+    regimes[oscill] = "oscillation"
     return regimes
 
 
@@ -369,7 +366,7 @@ def write_report(table_mlp, table_gru, ctrl_stats, swaps,
         "# Test 7 — Profile × Regime Cross-tabulation",
         "",
         "Regime classifier: rolling-std window=200 samples (200 ms), "
-        "osc>20 Nm, rest<5 Nm, hold>|10| Nm.",
+        "osc>20 Nm, rest<5 Nm.",
         f"Severe failure threshold: |err| > {SEVERE_THRESHOLD_NM:.0f} Nm.",
         "",
     ]
@@ -424,7 +421,7 @@ def append_diag_summary(table_gru, ctrl_stats, verdict):
     vel  = ctrl_stats["velocity"]
     lines = [
         f"Regime classifier: rolling_std window={ROLLING_WINDOW_SAMPLES} samples, "
-        f"osc>{OSCILLATION_STD_NM} / rest<{REST_STD_NM} / hold>|{HOLD_ABS_TORQUE_NM}| Nm.",
+        f"osc>{OSCILLATION_STD_NM} / rest<{REST_STD_NM} Nm.",
         "",
         "Per-profile GRU RMSE [Nm]:",
     ]

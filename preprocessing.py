@@ -7,6 +7,7 @@ from sklearn.preprocessing import (
 )
 from sklearn.pipeline import Pipeline
 import joblib
+import pandas as pd
 
 import config
 from data_utils import ImportData
@@ -58,6 +59,13 @@ def get_feature_names_out(scaler, original_names: list) -> list:
 
 
 # ── Data loading helpers ───────────────────────────────────────────────────────
+def filter_high_accel(df: pd.DataFrame, max_accel: float, half_window: int = 100) -> pd.DataFrame:
+    window = 2 * half_window + 1
+    max_accel *= (60 / (2 * np.pi))**2  # Convert from rad/s² to mrpm/s² to mrpm^2/s^4 
+    exceeds = df['accelAct'].abs() > max_accel
+    contaminated = exceeds.rolling(window=window, center=True, min_periods=1).max().astype(bool)
+    return df[~contaminated].reset_index(drop=True)
+
 def _get_scaler(model_type: str) -> str:
     """Return the scaler type configured for this architecture."""
     return getattr(config, f"SCALER_{model_type.upper()}", "standard")
@@ -127,6 +135,9 @@ def _load_dataframes():
                 polyorder=config.SG_POLYORDER,
                 mode='interp',
             )
+    if config.maxAccel is not None:
+        for df in dfs:
+            df = filter_high_accel(df, config.maxAccel)
 
     return dfs
 
@@ -256,8 +267,8 @@ def build_datasets(save_scalers: bool = True,
     )
 
 
-def get_dataloaders(batch_size: int = None, save_scalers: bool = True,
-                    scaler_X=None, scaler_y=None, scaler_type: str = None, seq_len: int = None):
+def get_dataloaders(batch_size: int | None = None, save_scalers: bool = True,
+                    scaler_X=None, scaler_y=None, scaler_type: str | None = None, seq_len: int | None = None):
     """Convenience wrapper — returns DataLoaders, fitted scalers, and feature names."""
     if batch_size is None:
         batch_size = config.BATCH_SIZE

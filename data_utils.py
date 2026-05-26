@@ -140,10 +140,13 @@ class ImportData:
             df = pd.DataFrame(df)
         units = self.units
         from_milli = 0.001
-        rpm_to_rad_s = 60 / (2 * np.pi)
-        rad_to_inc = 2 * np.pi / 4096.0
+        rpm_to_rad_s = 1 / ((2 * np.pi) / 60)
+        inc_to_rad = 2 * np.pi / 4096.0
         rpm_to_inc_s = 60 / 4096.0
-        #for df in self.combined:
+        # zeroOffset
+        #df['posDes'] -= df['posDes'].iloc[0]
+        #df['posAct'] -= df['posAct'].iloc[0]
+
         if units['time'] == 's':
             df['t'] *= from_milli
         if units['torque'] == 'Nm':
@@ -170,21 +173,21 @@ class ImportData:
             df['velDes'] *= rpm_to_inc_s
             df['velAct'] *= rpm_to_inc_s
             df['accelAct'] *= rpm_to_inc_s
-            df['kd'] /= rad_to_inc / from_milli 
+            df['kd'] /= inc_to_rad / from_milli 
         if units['velocity'] == 'inc/s':
-            df['velDes'] *= rpm_to_rad_s * from_milli * rad_to_inc
-            df['velAct'] *= rpm_to_rad_s * from_milli * rad_to_inc
+            df['velDes'] *= rpm_to_rad_s * from_milli * inc_to_rad
+            df['velAct'] *= rpm_to_rad_s * from_milli * inc_to_rad
             df['accelAct'] *= rpm_to_inc_s * from_milli
-            df['kd'] /= rad_to_inc
+            df['kd'] /= inc_to_rad
         if units['position'] == 'minc':
             df['posDes'] /= from_milli
             df['posAct'] /= from_milli
         if units['position'] == 'rad':
-            df['posDes'] *= rad_to_inc
-            df['posAct'] *= rad_to_inc
+            df['posDes'] *= inc_to_rad
+            df['posAct'] *= inc_to_rad
         if units['position'] == 'mrad':
-            df['posDes'] *= rad_to_inc / from_milli
-            df['posAct'] *= rad_to_inc / from_milli
+            df['posDes'] *= inc_to_rad / from_milli
+            df['posAct'] *= inc_to_rad / from_milli
         if units['current'] == 'A':
             df['i'] *= from_milli
         if self.zero_offset:
@@ -281,7 +284,7 @@ class ProcessRawData:
         # unit conversions
         rad_s_to_rpm = 60.0 / (2 * np.pi)
         from_milli = 0.001
-        rad_to_inc = 4096.0 / (2 * np.pi)
+        inc_to_rad = 4096.0 / (2 * np.pi)
 
         # expected columns from controller CSV
         raw_cols = {
@@ -390,7 +393,7 @@ df["velDes"] /= rad_s_to_rpm
 df["velAct"] /= rad_s_to_rpm
 df["velErr"] /= rad_s_to_rpm
 df["accelAct"] /= rad_s_to_rpm
-df["posDes"] /= rad_to_inc
-df["posAct"] /= rad_to_inc
-df["posErr"] /= rad_to_inc
+df["posDes"] /= inc_to_rad
+df["posAct"] /= inc_to_rad
+df["posErr"] /= inc_to_rad
 """

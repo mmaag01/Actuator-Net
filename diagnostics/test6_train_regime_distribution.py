@@ -1,15 +1,12 @@
 """Test 6 — Training-set regime distribution.
 
 Quantifies how much of the training split the model ever saw of each regime
-(rest / hold / transition / oscillation) and whether sustained holds
-(>= 500 ms continuous) are effectively absent.
+(rest / transition / oscillation).
 
 Outputs
 -------
 outputs/test6_regime_comparison.csv        — train vs test per-regime fractions
 outputs/test6_per_file_regimes_train.csv   — per-file regime breakdown (training)
-outputs/test6_sustained_hold_runs.csv      — each sustained-hold run (train + test)
-outputs/test6_hold_runlength_hist.png      — histogram of run lengths
 outputs/test6_stacked_bar_regimes.png      — per-file regime stacked bar (training)
 SUMMARY.txt  (appended)
 """
@@ -45,10 +42,6 @@ from test2_regime_residuals import (  # noqa: E402
     classify_regimes,
 )
 
-SUSTAINED_HOLD_MIN_SAMPLES = 500   # 500 ms @ 1 kHz
-HOLD_DEFICIENT_FRAC = 0.05         # < 5 % hold → deficient
-HOLD_DEFICIENT_RUNS = 20           # < 20 sustained runs → deficient
-
 
 # ── Data builders ────────────────────────────────────────────────────────────
 
@@ -70,31 +63,6 @@ def build_train_arrays() -> tuple[np.ndarray, np.ndarray]:
     return np.concatenate(y_parts), np.concatenate(file_parts)
 
 
-# ── Sustained-hold run detection ─────────────────────────────────────────────
-
-def find_sustained_hold_runs(regimes: np.ndarray, file_name: np.ndarray,
-                              min_samples: int = SUSTAINED_HOLD_MIN_SAMPLES) -> list[dict]:
-    """Return metadata for each contiguous hold run >= min_samples within a file."""
-    runs: list[dict] = []
-    n, i = len(regimes), 0
-    while i < n:
-        if regimes[i] == "hold":
-            j = i + 1
-            while j < n and regimes[j] == "hold" and file_name[j] == file_name[i]:
-                j += 1
-            length = j - i
-            if length >= min_samples:
-                runs.append({
-                    "file":       str(file_name[i]),
-                    "start_idx":  int(i),
-                    "length_samples": int(length),
-                    "duration_s": length / SAMPLE_HZ,
-                })
-            i = j
-        else:
-            i += 1
-    return runs
-
 
 # ── Regime stats helpers ──────────────────────────────────────────────────────
 
@@ -110,42 +78,10 @@ def per_file_regime_counts(regimes: np.ndarray,
                 .unstack(fill_value=0)
                 .reindex(columns=REGIMES, fill_value=0))
     counts["total"] = counts.sum(axis=1)
-    counts["hold_frac"] = counts["hold"] / counts["total"].clip(lower=1)
     return counts.reset_index()
 
 
 # ── Plots ─────────────────────────────────────────────────────────────────────
-
-def plot_runlength_hist(train_runs: list[dict], test_runs: list[dict], path):
-    bin_edges_s = [0.5, 1.0, 2.0, 5.0, 10.0, 9999.0]
-    labels = ["0.5–1 s", "1–2 s", "2–5 s", "5–10 s", ">10 s"]
-
-    def _hist(runs):
-        durations = [r["duration_s"] for r in runs]
-        counts, _ = np.histogram(durations, bins=bin_edges_s)
-        return counts
-
-    train_h = _hist(train_runs)
-    test_h  = _hist(test_runs)
-    x = np.arange(len(labels))
-    w = 0.38
-
-    fig, ax = plt.subplots(figsize=(10, 6))
-    ax.bar(x - w / 2, train_h, w, label="train", color="steelblue")
-    ax.bar(x + w / 2, test_h,  w, label="test",  color="tomato")
-    ax.set_xticks(x)
-    ax.set_xticklabels(labels)
-    ax.set_xlabel("Run length")
-    ax.set_ylabel("Number of sustained-hold runs")
-    ax.set_title(f"Sustained-hold run-length distribution (≥{SUSTAINED_HOLD_MIN_SAMPLES} ms)")
-    ax.legend()
-    for i, (tr, te) in enumerate(zip(train_h, test_h)):
-        if tr: ax.text(i - w / 2, tr, str(tr), ha="center", va="bottom", fontsize=8)
-        if te: ax.text(i + w / 2, te, str(te), ha="center", va="bottom", fontsize=8)
-    fig.tight_layout()
-    fig.savefig(path)
-    plt.close(fig)
-    print(f"Wrote {path}")
 
 
 def plot_stacked_bar(per_file_df: pd.DataFrame, path):
@@ -196,19 +132,6 @@ def save_comparison_csv(path, train_counts, test_counts):
     print(f"Wrote {path}")
 
 
-def save_runs_csv(path, train_runs, test_runs):
-    with open(path, "w", newline="", encoding="utf-8") as f:
-        w = csv.writer(f)
-        w.writerow(["split", "file", "start_idx",
-                    "length_samples", "duration_s"])
-        for r in train_runs:
-            w.writerow(["train", r["file"], r["start_idx"],
-                        r["length_samples"], f"{r['duration_s']:.3f}"])
-        for r in test_runs:
-            w.writerow(["test",  r["file"], r["start_idx"],
-                        r["length_samples"], f"{r['duration_s']:.3f}"])
-    print(f"Wrote {path}")
-
 
 # ── Main ─────────────────────────────────────────────────────────────────────
 
@@ -222,8 +145,8 @@ def main():
     fn_test = arr["file_name"]
 
     print("Classifying regimes …")
-    reg_train = classify_regimes(y_train, fn_train)
-    reg_test  = classify_regimes(y_test,  fn_test)
+    reg_train, _, _ = classify_regimes(y_train, fn_train)
+    reg_test,  _, _ = classify_regimes(y_test,  fn_test)
 
     # ── Per-regime counts ────────────────────────────────────────────────────
     tr_counts = regime_counts(reg_train)
@@ -234,52 +157,20 @@ def main():
     save_comparison_csv(OUTPUT_DIR / "test6_regime_comparison.csv",
                         tr_counts, te_counts)
 
-    # ── Sustained-hold runs ──────────────────────────────────────────────────
-    print("Finding sustained-hold runs …")
-    train_runs = find_sustained_hold_runs(reg_train, fn_train)
-    test_runs  = find_sustained_hold_runs(reg_test,  fn_test)
-
-    save_runs_csv(OUTPUT_DIR / "test6_sustained_hold_runs.csv",
-                  train_runs, test_runs)
-
     # ── Per-file breakdown ───────────────────────────────────────────────────
     pf_df = per_file_regime_counts(reg_train, fn_train)
-
-    # Add sustained-hold run count per file
-    from collections import Counter
-    run_counts_per_file = Counter(r["file"] for r in train_runs)
-    pf_df["sustained_hold_runs"] = pf_df["file"].map(
-        lambda f: run_counts_per_file.get(f, 0)
-    )
     pf_df.to_csv(OUTPUT_DIR / "test6_per_file_regimes_train.csv",
                  index=False, encoding="utf-8")
     print(f"Wrote {OUTPUT_DIR / 'test6_per_file_regimes_train.csv'}")
 
-    # ── Plots ────────────────────────────────────────────────────────────────
-    plot_runlength_hist(train_runs, test_runs,
-                        OUTPUT_DIR / "test6_hold_runlength_hist.png")
+    # ── Plot ─────────────────────────────────────────────────────────────────
     plot_stacked_bar(pf_df, OUTPUT_DIR / "test6_stacked_bar_regimes.png")
 
-    # ── Run-length stats ─────────────────────────────────────────────────────
-    def run_stats(runs):
-        if not runs:
-            return {"n": 0, "total_s": 0.0,
-                    "min_s": float("nan"), "med_s": float("nan"),
-                    "max_s": float("nan")}
-        durs = [r["duration_s"] for r in runs]
-        return {"n": len(durs), "total_s": sum(durs),
-                "min_s": min(durs), "med_s": float(np.median(durs)),
-                "max_s": max(durs)}
-
-    tr_stats = run_stats(train_runs)
-    te_stats = run_stats(test_runs)
-
     # ── Verdict ──────────────────────────────────────────────────────────────
-    train_hold_frac = tr_counts.get("hold", 0) / max(total_tr, 1)
-    hold_deficient  = (train_hold_frac < HOLD_DEFICIENT_FRAC
-                       and tr_stats["n"] < HOLD_DEFICIENT_RUNS)
-    verdict = ("Hold-deficient training set"
-               if hold_deficient else "Hold-sufficient training set")
+    osc_frac_train = tr_counts.get("oscillation", 0) / max(total_tr, 1)
+    verdict = (f"Oscillation-heavy training set ({100*osc_frac_train:.1f}% osc)"
+               if osc_frac_train > 0.30
+               else f"Balanced training set ({100*osc_frac_train:.1f}% osc)")
 
     # ── Console table ─────────────────────────────────────────────────────────
     print(f"\n{'─'*72}")
@@ -291,14 +182,6 @@ def main():
         print(f"  {r:<12} {tr:>12,}  {100*tr/max(total_tr,1):>8.2f}%  "
               f"{te:>12,}  {100*te/max(total_te,1):>8.2f}%")
     print(f"  {'TOTAL':<12} {total_tr:>12,}             {total_te:>12,}")
-
-    print(f"\nSustained-hold runs (≥{SUSTAINED_HOLD_MIN_SAMPLES} ms):")
-    print(f"  Train: {tr_stats['n']} runs, total={tr_stats['total_s']:.1f}s,"
-          f" min={tr_stats['min_s']:.2f}s, median={tr_stats['med_s']:.2f}s,"
-          f" max={tr_stats['max_s']:.2f}s")
-    print(f"  Test:  {te_stats['n']} runs, total={te_stats['total_s']:.1f}s,"
-          f" min={te_stats['min_s']:.2f}s, median={te_stats['med_s']:.2f}s,"
-          f" max={te_stats['max_s']:.2f}s")
 
     # ── Summary block ─────────────────────────────────────────────────────────
     lines = [
@@ -314,16 +197,6 @@ def main():
         )
     lines += [
         "",
-        f"Sustained-hold runs (>={SUSTAINED_HOLD_MIN_SAMPLES} ms):",
-        (f"  Train: {tr_stats['n']} runs, {tr_stats['total_s']:.1f}s total  "
-         f"[min={tr_stats['min_s']:.2f}s  med={tr_stats['med_s']:.2f}s  "
-         f"max={tr_stats['max_s']:.2f}s]"),
-        (f"  Test:  {te_stats['n']} runs, {te_stats['total_s']:.1f}s total  "
-         f"[min={te_stats['min_s']:.2f}s  med={te_stats['med_s']:.2f}s  "
-         f"max={te_stats['max_s']:.2f}s]"),
-        "",
-        (f"Thresholds: hold_frac<{HOLD_DEFICIENT_FRAC:.0%} AND "
-         f"sustained_runs<{HOLD_DEFICIENT_RUNS}"),
         f"Verdict: {verdict}",
     ]
 

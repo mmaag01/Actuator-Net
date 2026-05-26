@@ -15,11 +15,11 @@ USE_MAIN    = True
 USE_CRASHES = True
 USE_OTHER   = True
 
-USE_BEST_MLP = True
-USE_BEST_GRU = True
-USE_BEST_WH  = True
+USE_BEST_MLP = False
+USE_BEST_GRU = False
+USE_BEST_WH  = False
 
-SAVE_BEST = True
+SAVE_BEST = False
 
 # Toggle which profile types are included in the loaded data.
 # Disabling a type reduces training diversity for that regime.
@@ -34,6 +34,48 @@ USE_Misc            = False #def
 # If True, subtracts the mean of the first N samples from position/torque
 # signals to remove sensor offset. Not needed for current data.
 ZERO_OFFSET         = False
+maxAccel            = None # rad/s²
+
+# ── Evaluation regimes ───────────────────────────────────────────────────────
+# Number of trailing timesteps in each window that must ALL satisfy the regime
+# condition. 1 = prediction step only; higher = stricter.
+REGIME_WINDOW_LEN = 1
+
+# Unit conversion: accelAct physical (rad/s²) → df units after convertUnits.
+# CSV stores mrpm; convertUnits applies *= (60/(2π)) * 0.001, and the gear
+# ratio 1.5 appears cubed in the accel chain: df = physical * 1.5³ * 60².
+_ACCEL_DF = lambda rad_s2: rad_s2 * (1.5**3) * (60**2)
+
+# Each regime: (label, feature_col, mode, threshold_in_df_units)
+#   mode 'below' : |feature| <  threshold at all trailing REGIME_WINDOW_LEN steps
+#   mode 'above' : |feature| >= threshold at all trailing REGIME_WINDOW_LEN steps
+# feature_col must be present in FEATURE_COLS and its INCLUDE_* flag must be True.
+# Regime toggles — set to False to skip that regime in evaluate_single output.
+USE_HOLD        = False
+USE_DYNAMIC     = False
+USE_REST        = False
+USE_TRANSITION  = False
+USE_OSCILLATION = False
+# False True
+
+EVAL_REGIMES: list[tuple[str, str, str, float]] = [
+    ("hold",    "accelAct", "below", _ACCEL_DF(130)),   # |accelAct| <  130 rad/s²
+    ("dynamic", "accelAct", "above", _ACCEL_DF(130)),   # |accelAct| >= 130 rad/s²
+]
+
+# Rolling torque-std regimes (rest / transition / oscillation).
+# Window is centered: TORQUE_STD_HALF_WINDOW samples each side of the
+# prediction step → total window = 2 * HALF + 1 = 201 samples at 1 kHz.
+TORQUE_STD_HALF_WINDOW = 100
+
+# Each entry: (label, lo_nm, hi_nm)
+#   lo_nm = None → no lower bound   (matches std from 0)
+#   hi_nm = None → no upper bound   (matches std to ∞)
+TORQUE_STD_REGIMES: list[tuple[str, float | None, float | None]] = [
+    ("rest",        None,  5.0),   # rolling std <  5 Nm
+    ("transition",   5.0, 20.0),   # 5 ≤ rolling std < 20 Nm
+    ("oscillation", 20.0, None),   # rolling std >= 20 Nm
+]
 
 UNITS = {'time': 's', 'torque': 'Nm', 'velocity': 'rad/s', 'position': 'rad', 'current': 'mA'}
 
@@ -129,7 +171,7 @@ MLP_N_LAYERS    = 3    # depth; more layers capture more abstract patterns
 # GRU hidden state implicitly carries sequence context, so it benefits more
 # from longer SEQ_LEN than from a larger hidden size.
 # Dropout helps when the model overfits (val loss >> train loss); currently 0.
-GRU_HIDDEN_SIZE = 32    # hidden state size; larger = more memory capacity
+GRU_HIDDEN_SIZE = 64    # hidden state size; larger = more memory capacity
 GRU_N_LAYERS    = 4     # stacked GRU depth; >4 rarely helps and slows training
 GRU_DROPOUT     = 0.0   # applied between GRU layers; increase if overfitting
 
@@ -163,12 +205,12 @@ ONE_CYCLE_MAX_LR = 1e-3   # peak LR for MLP/GRU OneCycleLR schedule
 
 # MAX_EPOCHS is a ceiling; early stopping (PATIENCE) usually terminates before.
 # Increasing MAX_EPOCHS is safe — it only matters if PATIENCE is also raised.
-MAX_EPOCHS = 500
+MAX_EPOCHS = 500 #500
 
 # Number of epochs without val MSE improvement before training stops.
 # Too low = stops before convergence; too high = wastes time after plateau.
 # Current value of 20 has worked well across all architectures.
-PATIENCE = 20 #30
+PATIENCE = 20 #20
 
 # Clips the global gradient L2 norm to this value before each optimizer step.
 # Prevents exploding gradients, especially important for GRU.

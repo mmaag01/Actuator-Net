@@ -70,8 +70,7 @@ CV_FOLDS = 5
 ROLLING_WINDOW = 200
 OSC_STD  = 20.0
 REST_STD = 5.0
-HOLD_ABS = 10.0
-REGIMES  = ["rest", "hold", "transition", "oscillation"]
+REGIMES  = ["rest", "transition", "oscillation"]
 
 
 # ── NN benchmark loading ──────────────────────────────────────────────────────
@@ -259,10 +258,8 @@ def classify_regimes(y_true, file_name):
     regimes = np.full(len(y_true), "transition", dtype=object)
     osc   = rstd > OSC_STD
     quiet = rstd < REST_STD
-    nz    = np.abs(y_true) > HOLD_ABS
-    regimes[quiet & nz]  = "hold"
-    regimes[quiet & ~nz] = "rest"
-    regimes[osc]         = "oscillation"
+    regimes[quiet] = "rest"
+    regimes[osc]   = "oscillation"
     return regimes
 
 
@@ -348,7 +345,7 @@ def run_variant(name, feat_label,
             "coef": getattr(model, "coef_", None),
         }
         results.append(res)
-        print(f"  {label:35s}  RMSE={rmse:7.3f} Nm  hold={per_r['hold']:.2f}  osc={per_r['oscillation']:.2f}")
+        print(f"  {label:35s}  RMSE={rmse:7.3f} Nm  trans={per_r['transition']:.2f}  osc={per_r['oscillation']:.2f}")
 
     return results
 
@@ -408,20 +405,18 @@ def save_regime_csv(all_results, path):
 def print_table(best_results, nn_results):
     """Print comparison table to stdout."""
     header = (f"{'Model':<35} {'Features':<15} {'Overall':>9} "
-              f"{'Hold':>8} {'Osc':>8} {'Trans':>8} {'Rest':>8}")
+              f"{'Osc':>8} {'Trans':>8} {'Rest':>8}")
     print("\n" + "─" * len(header))
     print(header)
     print("─" * len(header))
     for r in best_results:
         def fmt(v): return f"{v:>8.2f}" if not np.isnan(v) else "     n/a"
         print(f"  {r['name']:<33} {r['features']:<15} {r['overall_rmse']:>9.3f} "
-              f"{fmt(r['hold'])} {fmt(r['oscillation'])} "
-              f"{fmt(r['transition'])} {fmt(r['rest'])}")
+              f"{fmt(r['oscillation'])} {fmt(r['transition'])} {fmt(r['rest'])}")
     print("─" * len(header))
     for nm, d in nn_results.items():
         print(f"  {nm:<33} {d['features']:<15} {d['overall']:>9.3f} "
-              f"{d['hold']:>8.2f} {d['oscillation']:>8.2f} "
-              f"{d['transition']:>8.2f} {d['rest']:>8.2f}")
+              f"{d['oscillation']:>8.2f} {d['transition']:>8.2f} {d['rest']:>8.2f}")
     print("─" * len(header))
 
 
@@ -433,22 +428,22 @@ def write_lr_summary_md(best_results, nn_results, verdict, top_feats, path):
         "",
         "## Comparison Table",
         "",
-        "| Model | Features | Overall RMSE | Hold RMSE | Osc RMSE | Trans RMSE | Rest RMSE |",
-        "|-------|----------|-------------|-----------|---------|------------|-----------|",
+        "| Model | Features | Overall RMSE | Osc RMSE | Trans RMSE | Rest RMSE |",
+        "|-------|----------|-------------|---------|------------|-----------|",
     ]
     for r in best_results:
         def fmt(v): return f"{v:.2f}" if not np.isnan(v) else "n/a"
         lines.append(
             f"| {r['name']} | {r['features']} "
             f"| {r['overall_rmse']:.2f} Nm "
-            f"| {fmt(r['hold'])} | {fmt(r['oscillation'])} "
+            f"| {fmt(r['oscillation'])} "
             f"| {fmt(r['transition'])} | {fmt(r['rest'])} |"
         )
     for nm, d in nn_results.items():
         lines.append(
             f"| {nm} | {d['features']} "
             f"| {d['overall']:.2f} Nm "
-            f"| {d['hold']:.2f} | {d['oscillation']:.2f} "
+            f"| {d['oscillation']:.2f} "
             f"| {d['transition']:.2f} | {d['rest']:.2f} |"
         )
     lines += [
@@ -479,17 +474,17 @@ def append_summary_txt(best_results, nn_results, verdict, top_feats):
         "[Prompt 6 — Linear Regression Baseline]",
         "=" * 72,
         "",
-        f"{'Model':<35} {'Overall RMSE':>12} {'Hold':>8} {'Osc':>8} {'Trans':>8} {'Rest':>8}",
+        f"{'Model':<35} {'Overall RMSE':>12} {'Osc':>8} {'Trans':>8} {'Rest':>8}",
     ]
     for r in best_results:
         def fmt(v): return f"{v:8.2f}" if not np.isnan(v) else "     n/a"
         lines.append(
-            f"{r['name']:<35} {r['overall_rmse']:>12.3f} {fmt(r['hold'])} "
+            f"{r['name']:<35} {r['overall_rmse']:>12.3f} "
             f"{fmt(r['oscillation'])} {fmt(r['transition'])} {fmt(r['rest'])}"
         )
     for nm, d in nn_results.items():
         lines.append(
-            f"{nm:<35} {d['overall']:>12.3f} {d['hold']:8.2f} "
+            f"{nm:<35} {d['overall']:>12.3f} "
             f"{d['oscillation']:8.2f} {d['transition']:8.2f} {d['rest']:8.2f}"
         )
     lines += [

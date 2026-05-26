@@ -90,7 +90,7 @@ def main():
                     np.array(feature_names))
             print("Trained in ", time.perf_counter()-t0, " s")
             print(f"\n--- Auto-evaluating {model_type.upper()} ---")
-            evaluate_single(model_type, device, test_loader, scaler_y)
+            evaluate_single(model_type, device, test_loader, scaler_y, scaler_X=scaler_X)
 
     if args.eval:
         model_names = _parse_models(args.eval)

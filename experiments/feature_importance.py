@@ -48,23 +48,22 @@ sys.path.insert(0, str(PROJECT_ROOT))
 import config
 from preprocessing import (
     _get_feature_cols, _load_dataframes, _split_df, _make_windows,
-    permutation_importance,
+    permutation_importance, _get_scaler, _get_seq_len
 )
 from models import ActuatorGRU, WindowedMLP, WienerHammersteinNet
-from train import _scaler_for
 
 OUTPUTS_DIR   = Path(__file__).resolve().parent / "outputs"
 BEST_CKPT_DIR = config.CHECKPOINT_DIR / "best_models"
 OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
 
 ARCHS    = ["mlp", "gru", "wh"]
-PROFILES = ["PLC", "PMS", "TMS", "tStep"]
+PROFILES = ["PLC", "PMS", "TMS", "TLS"]
 
 PROFILE_FLAGS = {
     "PLC":   {"USE_PLC": True,  "USE_PMS": False, "USE_TMS": False, "USE_tStep": False},
     "PMS":   {"USE_PLC": False, "USE_PMS": True,  "USE_TMS": False, "USE_tStep": False},
     "TMS":   {"USE_PLC": False, "USE_PMS": False, "USE_TMS": True,  "USE_tStep": False},
-    "tStep": {"USE_PLC": False, "USE_PMS": False, "USE_TMS": False, "USE_tStep": True},
+    "TLS": {"USE_PLC": False, "USE_PMS": False, "USE_TMS": False, "USE_tStep": True},
 }
 
 ARCH_COLORS = {"mlp": "tomato", "gru": "seagreen", "wh": "mediumpurple"}
@@ -85,7 +84,7 @@ def get_device():
 # ── Model + scaler loading ────────────────────────────────────────────────────
 
 def load_best_model_and_scalers(arch: str, device):
-    scaler = _scaler_for(arch)
+    scaler = _get_scaler(arch)
     sx = joblib.load(BEST_CKPT_DIR / f"scaler_X_{arch}_{scaler}.pkl")
     sy = joblib.load(BEST_CKPT_DIR / f"scaler_y_{arch}_{scaler}.pkl")
     ckpt = torch.load(BEST_CKPT_DIR / f"best_model_{arch}_{scaler}.pt",
@@ -106,14 +105,15 @@ def load_best_model_and_scalers(arch: str, device):
                              hidden_size=cfg["hidden_size"], n_layers=cfg["n_layers"])
     model.load_state_dict(ckpt["model_state_dict"])
     model.to(device).eval()
-    return model, sx, sy
+    return model, sx, sy, cfg["seq_len"]
 
 
 # ── DataLoader builders ───────────────────────────────────────────────────────
 
-def _make_loader_from_dfs(dfs, feat_cols, sx, sy, batch_size=512):
+def _make_loader_from_dfs(dfs, feat_cols, sx, sy, batch_size=512, seq_len=None):
     """Build a scaled test DataLoader from a list of DataFrames."""
-    seq_len = config.SEQ_LEN
+    if seq_len is None:
+        seq_len = config.SEQ_LEN
     Xw_list, yw_list = [], []
     for df in dfs:
         _, _, test_df = _split_df(df, config.TRAIN_RATIO, config.VAL_RATIO, seq_len)
@@ -148,9 +148,9 @@ def load_profile_dfs(profile: str) -> list:
     return dfs
 
 
-def build_combined_loader(feat_cols, sx, sy, batch_size=512):
+def build_combined_loader(feat_cols, sx, sy, batch_size=512, seq_len=None):
     dfs = _load_dataframes()
-    return _make_loader_from_dfs(dfs, feat_cols, sx, sy, batch_size)
+    return _make_loader_from_dfs(dfs, feat_cols, sx, sy, batch_size, seq_len=seq_len)
 
 
 # ── Gradient × Input saliency ─────────────────────────────────────────────────
@@ -206,7 +206,7 @@ def compute_saliency(model, loader, device, max_batches: int = 100):
 
 def plot_global_importance(global_imp: dict, feature_names: list, path: Path):
     """global_imp[arch] = {feature: delta_rmse}."""
-    fig, axes = plt.subplots(1, len(ARCHS), figsize=(5 * len(ARCHS), 6), sharey=True)
+    fig, axes = plt.subplots(1, len(ARCHS), figsize=(5 * len(ARCHS), 6), sharey=False)
     for ax, arch in zip(axes, ARCHS):
         imp = global_imp[arch]
         vals  = np.array([imp.get(f, 0.0) for f in feature_names])
@@ -214,19 +214,15 @@ def plot_global_importance(global_imp: dict, feature_names: list, path: Path):
         feats_sorted = [feature_names[i] for i in order]
         vals_sorted  = vals[order]
         colors = [ARCH_COLORS[arch] if v > 0 else "lightgrey" for v in vals_sorted]
-        bars = ax.barh(range(len(feats_sorted)), vals_sorted, color=colors, edgecolor="white")
+        ax.barh(range(len(feats_sorted)), vals_sorted, color=colors, edgecolor="white")
         ax.set_yticks(range(len(feats_sorted)))
         ax.set_yticklabels(feats_sorted)
         ax.invert_yaxis()
-        ax.set_xlabel("RMSE increase [Nm]")
-        ax.set_title(f"{arch.upper()}")
-        ax.axvline(0, color="black", lw=0.7, linestyle="--")
+        ax.set_xlabel("RMSE increase [Nm]", fontsize=14)
+        ax.set_title(f"{arch.upper()}", fontsize=14)
+        #ax.axvline(0, color="black", lw=0.7, linestyle="--")
         ax.grid(axis="x", alpha=0.3)
-        for bar, v in zip(bars, vals_sorted):
-            ax.text(max(v, 0) + 0.01, bar.get_y() + bar.get_height() / 2,
-                    f"{v:+.3f}", va="center", fontsize=8)
-    fig.suptitle("Global Permutation Importance — RMSE increase when feature shuffled [Nm]",
-                 fontsize=12)
+    fig.suptitle("RMSE increase when features shuffled [Nm]", fontsize=14)
     fig.tight_layout()
     fig.savefig(path, dpi=150)
     plt.close(fig)
@@ -244,9 +240,9 @@ def plot_per_profile_importance(per_prof_imp: dict, feature_names: list, path: P
         ])
         im = ax.imshow(mat, cmap="RdYlGn_r", aspect="auto")
         ax.set_xticks(range(len(PROFILES)))
-        ax.set_xticklabels(PROFILES)
+        ax.set_xticklabels(PROFILES, fontsize=12)
         ax.set_yticks(range(len(feature_names)))
-        ax.set_yticklabels(feature_names)
+        ax.set_yticklabels(feature_names, fontsize=12)
         ax.set_title(f"{arch.upper()} — per-profile permutation importance [Nm]")
         for i in range(len(feature_names)):
             for j in range(len(PROFILES)):
@@ -269,31 +265,41 @@ def plot_saliency(saliency: dict, feature_names: list, path: Path):
         print("  No saliency data available — skipping plot.")
         return
 
-    fig, axes = plt.subplots(2, len(ARCHS), figsize=(5 * len(ARCHS), 9))
+    #fig, axes = plt.subplots(2, len(ARCHS), figsize=(5 * len(ARCHS), 9))
+    fig, axes = plt.subplots(1, len(ARCHS), figsize=(5 * len(ARCHS), 4))
     for col, arch in enumerate(ARCHS):
         sal_feature, sal_temporal, sal_map = saliency[arch]
-        ax_feat = axes[0][col]
-        ax_temp = axes[1][col]
+        if False:
+            ax_feat = axes[0][col]
+            ax_temp = axes[1][col]
 
-        if sal_feature is None:
-            ax_feat.text(0.5, 0.5, "N/A", ha="center", va="center",
-                         transform=ax_feat.transAxes)
-            ax_temp.text(0.5, 0.5, "N/A", ha="center", va="center",
-                         transform=ax_temp.transAxes)
-            continue
+            if sal_feature is None:
+                ax_feat.text(0.5, 0.5, "N/A", ha="center", va="center",
+                            transform=ax_feat.transAxes)
+                ax_temp.text(0.5, 0.5, "N/A", ha="center", va="center",
+                            transform=ax_temp.transAxes)
+                continue
 
-        # Feature importance (sum over timesteps)
-        order = np.argsort(sal_feature)[::-1]
-        feats_sorted = [feature_names[i] for i in order]
-        vals_sorted  = sal_feature[order]
-        ax_feat.barh(range(len(feats_sorted)), vals_sorted,
-                     color=ARCH_COLORS[arch], edgecolor="white", alpha=0.85)
-        ax_feat.set_yticks(range(len(feats_sorted)))
-        ax_feat.set_yticklabels(feats_sorted)
-        ax_feat.invert_yaxis()
-        ax_feat.set_xlabel("|grad × input| (summed over timesteps)")
-        ax_feat.set_title(f"{arch.upper()} — saliency per feature")
-        ax_feat.grid(axis="x", alpha=0.3)
+            # Feature importance (sum over timesteps)
+            order = np.argsort(sal_feature)[::-1]
+            feats_sorted = [feature_names[i] for i in order]
+            vals_sorted  = sal_feature[order]
+            ax_feat.barh(range(len(feats_sorted)), vals_sorted,
+                        color=ARCH_COLORS[arch], edgecolor="white", alpha=0.85)
+            ax_feat.set_yticks(range(len(feats_sorted)))
+            ax_feat.set_yticklabels(feats_sorted)
+            ax_feat.invert_yaxis()
+            ax_feat.set_xlabel("|grad × input| (summed over timesteps)")
+            ax_feat.set_title(f"{arch.upper()} — saliency per feature")
+            ax_feat.grid(axis="x", alpha=0.3)
+
+        else:
+            ax_temp = axes[col]
+
+            if sal_feature is None:
+                ax_temp.text(0.5, 0.5, "N/A", ha="center", va="center",
+                            transform=ax_temp.transAxes)
+                continue
 
         # Temporal curve (sum over features)
         t = np.arange(len(sal_temporal))
@@ -387,11 +393,11 @@ def main():
         print(f"\n{'='*54}")
         print(f"  {arch.upper()}")
         print(f"{'='*54}")
-        model, sx, sy = load_best_model_and_scalers(arch, device)
+        model, sx, sy, seq_len = load_best_model_and_scalers(arch, device)
 
         # ── Global importance ─────────────────────────────────────────────────
         print(f"  [1] Global permutation importance …")
-        combined_loader = build_combined_loader(feat_cols, sx, sy)
+        combined_loader = build_combined_loader(feat_cols, sx, sy, seq_len=seq_len)
         global_imp[arch] = permutation_importance(
             model, combined_loader, sy, feat_cols, device, n_repeats=N_REPEATS
         )
@@ -405,7 +411,7 @@ def main():
         for prof in PROFILES:
             print(f"    [{prof}] …", end="  ", flush=True)
             dfs    = load_profile_dfs(prof)
-            loader = _make_loader_from_dfs(dfs, feat_cols, sx, sy)
+            loader = _make_loader_from_dfs(dfs, feat_cols, sx, sy, seq_len=seq_len)
             if loader is None:
                 print("no test data — skipped.")
                 per_prof_imp[arch][prof] = {}

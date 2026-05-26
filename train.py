@@ -237,7 +237,7 @@ def main():
         print(f"Model trained in {dur:.2f} s")
 
         print(f"\n--- Auto-evaluating {model_type.upper()} ---")
-        evaluate_single(model_type, device, test_loader, scaler_y, dur=dur)
+        evaluate_single(model_type, device, test_loader, scaler_y, scaler_X=scaler_X, dur=dur)
 
 
 if __name__ == "__main__":

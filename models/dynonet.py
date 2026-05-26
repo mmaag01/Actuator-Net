@@ -2,6 +2,8 @@ import torch
 import torch.nn as nn
 from dynonet.lti import MimoLinearDynamicalOperator, StableSecondOrderMimoLinearDynamicalOperator
 
+from models.mlp import WindowedMLP
+
 
 class WienerHammersteinNet(nn.Module):
     """Wiener-Hammerstein structure: G1 (linear IIR) -> MLP (static nonlinearity) -> G2 (linear IIR).
@@ -37,6 +39,8 @@ class WienerHammersteinNet(nn.Module):
             nn.Tanh(),
             nn.Linear(mlp_hidden, n_channels),
         )
+
+        #self.mlp = WindowedMLP(seq_len=25, n_features=n_channels, hidden_size=mlp_hidden, n_layers=3)
 
     # dynoNet calls scipy.signal internally — it cannot run on CUDA.
     # Intercept .to() / .cuda() so parameters stay on CPU.

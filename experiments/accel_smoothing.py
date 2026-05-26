@@ -71,8 +71,7 @@ HF_RATIO_MULTIPLIER = 2.0
 ROLLING_WINDOW_SAMPLES = 200
 OSCILLATION_STD_NM     = 20.0
 REST_STD_NM            = 5.0
-HOLD_ABS_TORQUE_NM     = 10.0
-REGIMES = ["rest", "hold", "transition", "oscillation"]
+REGIMES = ["rest", "transition", "oscillation"]
 
 
 # ── CLI ───────────────────────────────────────────────────────────────────────
@@ -253,10 +252,8 @@ def classify_regimes(y_true, file_name):
     regimes = np.full(len(y_true), "transition", dtype=object)
     osc   = rstd > OSCILLATION_STD_NM
     quiet = rstd < REST_STD_NM
-    nz    = np.abs(y_true) > HOLD_ABS_TORQUE_NM
-    regimes[quiet & nz]   = "hold"
-    regimes[quiet & ~nz]  = "rest"
-    regimes[osc]          = "oscillation"
+    regimes[quiet] = "rest"
+    regimes[osc]   = "oscillation"
     return regimes
 
 
@@ -366,15 +363,15 @@ def write_comparison_md(
         "",
         "## Per-regime RMSE",
         "",
-        "| Model | Version | rest | hold | transition | oscillation |",
-        "|-------|---------|------|------|------------|-------------|",
+        "| Model | Version | rest | transition | oscillation |",
+        "|-------|---------|------|------------|-------------|",
     ]
     for mt, v1r, v2r in [("MLP", v1_mlp_reg, v2_mlp_reg), ("GRU", v1_gru_reg, v2_gru_reg)]:
         def f(d, r):
             v = d[r]["rmse"]
             return f"{v:.2f}" if not np.isnan(v) else "n/a"
-        lines.append(f"| {mt} | v1 | {f(v1r,'rest')} | {f(v1r,'hold')} | {f(v1r,'transition')} | {f(v1r,'oscillation')} |")
-        lines.append(f"| {mt} | v2 | {f(v2r,'rest')} | {f(v2r,'hold')} | {f(v2r,'transition')} | {f(v2r,'oscillation')} |")
+        lines.append(f"| {mt} | v1 | {f(v1r,'rest')} | {f(v1r,'transition')} | {f(v1r,'oscillation')} |")
+        lines.append(f"| {mt} | v2 | {f(v2r,'rest')} | {f(v2r,'transition')} | {f(v2r,'oscillation')} |")
     lines += [
         "",
         "## Test 3 Re-run: HF Power Ratio (>250 Hz)",
@@ -543,7 +540,7 @@ def main():
 
     # ── 8. Comparison table (terminal) ────────────────────────────────────────
     print("\n[8] Comparison table:")
-    hdr = f"{'Model':<6} | {'v1 RMSE':>8} | {'v2 RMSE':>8} | {'Δ RMSE':>10} | {'v1 hold':>8} | {'v2 hold':>8} | {'v1 osc':>8} | {'v2 osc':>8}"
+    hdr = f"{'Model':<6} | {'v1 RMSE':>8} | {'v2 RMSE':>8} | {'Δ RMSE':>10} | {'v1 osc':>8} | {'v2 osc':>8}"
     print(hdr)
     print("-" * len(hdr))
     for mt, v1r, v2r, v1reg, v2reg in [
@@ -554,7 +551,6 @@ def main():
         pct = d / v1r * 100
         print(
             f"{mt:<6} | {v1r:>8.2f} | {v2r:>8.2f} | {d:>+6.2f} ({pct:>+5.1f}%) "
-            f"| {v1reg['hold']['rmse']:>8.2f} | {v2reg['hold']['rmse']:>8.2f} "
             f"| {v1reg['oscillation']['rmse']:>8.2f} | {v2reg['oscillation']['rmse']:>8.2f}"
         )
 

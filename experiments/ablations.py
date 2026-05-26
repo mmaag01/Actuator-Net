@@ -1,14 +1,14 @@
 """Prompt 4 — Feature ablation study.
 
 Trains 3 ablated configs (B, C, D) × 2 models = 6 new runs.
-Config A (v1 baseline) is loaded from existing checkpoints — no retraining.
+Config A (best) is loaded from existing checkpoints — no retraining.
 
 Configs
 -------
-  A — all 10 features (v1 baseline — loaded, not retrained)
-  B — drop torDes   (9 features)
-  C — drop i        (9 features)
-  D — drop torDes + i (8 features)
+  A — all 10 features (best)
+  B — drop torEst (9 features)
+  C — drop i (9 features)
+  D — drop torEst + i (8 features)
 
 Resume support: if a checkpoint already exists for a config×model pair,
 training is skipped so the script can be restarted cleanly.
@@ -47,18 +47,22 @@ import config
 from preprocessing import (
     ActuatorDataset,
     _get_feature_cols,
+    _get_scaler,
+    _get_seq_len,
     _load_dataframes,
     _make_windows,
     _split_df,
+    create_scaler,
 )
 from models import ActuatorGRU, WindowedMLP, WienerHammersteinNet
 from diagnostics.test2_regime_residuals import REGIMES, classify_regimes
 
 # ── Paths ──────────────────────────────────────────────────────────────────────
 
-CKPT_DIR     = _PROJECT_ROOT / "checkpoints" / "ablations"
-OUT_DIR      = _HERE / "outputs"
-SUMMARY_PATH = _PROJECT_ROOT / "prompts" / "SUMMARY+CONCLUSION.txt"
+CKPT_DIR      = _PROJECT_ROOT / "checkpoints" / "ablations"
+BEST_CKPT_DIR = config.BEST_CHECKPOINT_DIR
+OUT_DIR       = _HERE / "outputs"
+SUMMARY_PATH  = _PROJECT_ROOT / "prompts" / "SUMMARY+CONCLUSION.txt"
 
 CKPT_DIR.mkdir(parents=True, exist_ok=True)
 OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -72,16 +76,16 @@ BASE_FEAT_COLS = _get_feature_cols()
 
 ABLATION_CONFIGS: dict[str, list[str]] = {
     "A": BASE_FEAT_COLS,
-    "B": [f for f in BASE_FEAT_COLS if f != "torDes"],
+    "B": [f for f in BASE_FEAT_COLS if f != "torEst"],
     "C": [f for f in BASE_FEAT_COLS if f != "i"],
-    "D": [f for f in BASE_FEAT_COLS if f not in ("torDes", "i")],
+    "D": [f for f in BASE_FEAT_COLS if f not in ("torEst", "i")],
 }
 
 CONFIG_LABELS = {
-    "A": "none (v1 baseline)",
-    "B": "torDes",
+    "A": "none",
+    "B": "torEst",
     "C": "i",
-    "D": "torDes, i",
+    "D": "torEst, i",
 }
 
 PALETTE = {"A": "#999999", "B": "#1f77b4", "C": "#ff7f0e", "D": "#2ca02c"}
@@ -99,7 +103,8 @@ def get_device():
 
 # ── Dataset helpers ───────────────────────────────────────────────────────────
 
-def build_datasets_for(feat_cols: list[str], seq_len: int = config.SEQ_LEN):
+def build_datasets_for(feat_cols: list[str], seq_len: int = config.SEQ_LEN,
+                       scaler_type: str = "standard"):
     """Return (train_ds, val_ds, test_ds, X_test_windows, y_true_test,
                file_name_test, scaler_X, scaler_y)."""
     dfs = _load_dataframes()
@@ -128,7 +133,7 @@ def build_datasets_for(feat_cols: list[str], seq_len: int = config.SEQ_LEN):
         fn_parts.extend([fname] * n_windows)
 
     # Fit scalers on training data
-    scaler_X = StandardScaler().fit(np.concatenate(tr_X, axis=0))
+    scaler_X = create_scaler(scaler_type).fit(np.concatenate(tr_X, axis=0))
     scaler_y = StandardScaler().fit(np.concatenate(tr_y).reshape(-1, 1))
 
     def _ds(X_parts, y_parts):
@@ -180,9 +185,10 @@ def train_one(model_type: str, n_features: int,
     torch.manual_seed(config.SEED)
     np.random.seed(config.SEED)
 
+    seq_len = _get_seq_len(model_type)
     if model_type == "mlp":
         model = WindowedMLP(
-            seq_len=config.SEQ_LEN, n_features=n_features,
+            seq_len=seq_len, n_features=n_features,
             hidden_size=config.MLP_HIDDEN_SIZE, n_layers=config.MLP_N_LAYERS,
         )
     elif model_type == "wh":
@@ -260,7 +266,7 @@ def train_one(model_type: str, n_features: int,
             best_val, patience_ctr, best_epoch = val_loss, 0, epoch
             if model_type == "wh":
                 ckpt_cfg = {
-                    "seq_len":    config.SEQ_LEN,
+                    "seq_len":    seq_len,
                     "n_features": n_features,
                     "n_channels": getattr(config, "WH_CHANNELS", 8),
                     "mlp_hidden": getattr(config, "WH_MLP_HIDDEN", 20),
@@ -268,7 +274,7 @@ def train_one(model_type: str, n_features: int,
                 }
             else:
                 ckpt_cfg = {
-                    "seq_len":     config.SEQ_LEN,
+                    "seq_len":     seq_len,
                     "n_features":  n_features,
                     "hidden_size": (config.MLP_HIDDEN_SIZE if model_type == "mlp"
                                     else config.GRU_HIDDEN_SIZE),
@@ -340,7 +346,7 @@ def run_inference(model, X_windows: np.ndarray, scaler_y, device,
 
 def per_regime_rmse(y_true: np.ndarray, y_pred: np.ndarray,
                     file_name: np.ndarray) -> dict[str, float]:
-    regimes = classify_regimes(y_true, file_name)
+    regimes, _, _ = classify_regimes(y_true, file_name)
     out = {}
     for r in REGIMES:
         mask = regimes == r
@@ -362,7 +368,6 @@ def compute_metrics(y_true: np.ndarray, y_pred: np.ndarray,
         "overall_rmse": float(np.sqrt(np.mean(err ** 2))),
         "mae":          float(np.mean(err)),
         "max_abs_err":  float(err.max()),
-        "hold_rmse":    rm.get("hold", float("nan")),
         "osc_rmse":     rm.get("oscillation", float("nan")),
         "trans_rmse":   rm.get("transition", float("nan")),
         "rest_rmse":    rm.get("rest", float("nan")),
@@ -373,32 +378,43 @@ def compute_metrics(y_true: np.ndarray, y_pred: np.ndarray,
 # ── Config A: load current best checkpoints ───────────────────────────────────
 
 def _find_checkpoint(model_type: str):
-    """Return (path, scaler_type) for the current best checkpoint."""
-    scaler_type = getattr(config, f"SCALER_{model_type.upper()}", "standard")
-    for name in (f"best_model_{model_type}_{scaler_type}.pt",
-                 f"best_model_{model_type}.pt"):
-        p = config.CHECKPOINT_DIR / name
-        if p.exists():
-            return p, scaler_type
-    return None, scaler_type
+    """Return (path, scaler_type) for the best checkpoint in best_models/."""
+    scaler_type = _get_scaler(model_type)
+    p = BEST_CKPT_DIR / f"best_model_{model_type}_{scaler_type}.pt"
+    return (p, scaler_type) if p.exists() else (None, scaler_type)
 
 
 def _load_scalers(model_type: str, scaler_type: str):
-    for sx, sy in (
-        (f"scaler_X_{model_type}_{scaler_type}.pkl",
-         f"scaler_y_{model_type}_{scaler_type}.pkl"),
-        ("scaler_X.pkl", "scaler_y.pkl"),
-    ):
-        px, py = config.CHECKPOINT_DIR / sx, config.CHECKPOINT_DIR / sy
-        if px.exists() and py.exists():
-            return joblib.load(px), joblib.load(py)
+    px = BEST_CKPT_DIR / f"scaler_X_{model_type}_{scaler_type}.pkl"
+    py = BEST_CKPT_DIR / f"scaler_y_{model_type}_{scaler_type}.pkl"
+    if px.exists() and py.exists():
+        return joblib.load(px), joblib.load(py)
     return None, None
 
 
-def get_config_a(device, y_true_test: np.ndarray, file_name_test: np.ndarray) -> dict:
-    """Load current best checkpoints (MLP, GRU, WH) and compute Config A metrics."""
+def _build_aligned_test_windows(feat_cols, scaler_X, model_seq_len: int,
+                                 max_seq_len: int) -> np.ndarray:
+    """Build test windows aligned to max_seq_len then trimmed to model_seq_len.
+
+    Ensures the prediction array length matches y_true_test (built with
+    max_seq_len) regardless of the individual model's seq_len.
+    """
+    parts = []
+    for df in _load_dataframes():
+        _, _, test_df = _split_df(df, config.TRAIN_RATIO, config.VAL_RATIO, max_seq_len)
+        if len(test_df) < max_seq_len:
+            continue
+        Xs = scaler_X.transform(
+            test_df[feat_cols].values.astype(np.float32)).astype(np.float32)
+        Xw, _ = _make_windows(Xs, np.zeros(len(Xs), np.float32), max_seq_len)
+        parts.append(Xw[:, -model_seq_len:, :])
+    return np.concatenate(parts, axis=0)
+
+
+def get_config_a(device, y_true_test: np.ndarray, file_name_test: np.ndarray,
+                 max_seq_len: int) -> dict:
+    """Load best checkpoints from best_models/ and compute Config A metrics."""
     result = {}
-    dfs = _load_dataframes()
 
     for model_type in ALL_MODELS:
         ckpt_path, scaler_type = _find_checkpoint(model_type)
@@ -411,37 +427,20 @@ def get_config_a(device, y_true_test: np.ndarray, file_name_test: np.ndarray) ->
             print(f"  Config A {model_type.upper()}: scalers not found — skipping")
             continue
 
-        # Feature names the model was trained on
-        fn_p = config.CHECKPOINT_DIR / f"feature_names_{model_type}_{scaler_type}.npy"
-        feat_cols = (list(np.load(fn_p, allow_pickle=True))
-                     if fn_p.exists() else _get_feature_cols())
+        ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
+        seq_len   = ckpt["config"]["seq_len"]
+        feat_cols = _get_feature_cols()
 
-        # Rebuild test windows with this model's scaler
-        te_Xw_parts = []
-        for df in dfs:
-            _, _, test_df = _split_df(
-                df, config.TRAIN_RATIO, config.VAL_RATIO, config.SEQ_LEN)
-            if len(test_df) < config.SEQ_LEN:
-                continue
-            Xs = scaler_X.transform(
-                test_df[feat_cols].values.astype(np.float32)).astype(np.float32)
-            Xw, _ = _make_windows(Xs, np.zeros(len(Xs), np.float32), config.SEQ_LEN)
-            if len(Xw):
-                te_Xw_parts.append(Xw)
-
-        if not te_Xw_parts:
-            continue
-        X_test = np.concatenate(te_Xw_parts, axis=0)
-
+        X_test = _build_aligned_test_windows(feat_cols, scaler_X, seq_len, max_seq_len)
         model, _ = load_ckpt(model_type, len(feat_cols), ckpt_path, device)
-        y_pred   = run_inference(model, X_test, scaler_y, device)
-        metrics  = compute_metrics(y_true_test, y_pred, file_name_test, ref_pred=None)
+        y_pred    = run_inference(model, X_test, scaler_y, device)
+        metrics   = compute_metrics(y_true_test, y_pred, file_name_test, ref_pred=None)
         metrics["spearman_vs_A"] = 1.0
         result[model_type] = {"y_pred": y_pred, "metrics": metrics, "history": []}
         print(f"  Config A {model_type.upper()}: "
-              f"RMSE={metrics['overall_rmse']:.2f} Nm  "
-              f"Hold={metrics['hold_rmse']:.2f}  Osc={metrics['osc_rmse']:.2f}  "
-              f"n_feat={len(feat_cols)}  scaler={scaler_type}")
+              f"RMSE={metrics['overall_rmse']:.4f} Nm  "
+              f"Rest={metrics['rest_rmse']:.2f}  Osc={metrics['osc_rmse']:.2f}  "
+              f"seq_len={seq_len}  scaler={scaler_type}")
     return result
 
 
@@ -484,28 +483,28 @@ def interpret(rows: dict[tuple[str, str], dict]) -> str:
 
     for model_type in ALL_MODELS:
         a = rows.get(("A", model_type), {})
-        ref_hold  = a.get("hold_rmse",    float("nan"))
+        ref_rest  = a.get("rest_rmse",    float("nan"))
         ref_osc   = a.get("osc_rmse",     float("nan"))
         ref_rmse  = a.get("overall_rmse", float("nan"))
-        if any(np.isnan(v) for v in (ref_hold, ref_osc, ref_rmse)):
+        if any(np.isnan(v) for v in (ref_rest, ref_osc, ref_rmse)):
             continue
 
-        b_hold = _pct_change("B", model_type, "hold_rmse", ref_hold)
+        b_rest = _pct_change("B", model_type, "rest_rmse", ref_rest)
         c_osc  = _pct_change("C", model_type, "osc_rmse",  ref_osc)
         d_rmse = _pct_change("D", model_type, "overall_rmse", ref_rmse)
 
         model_msgs = []
 
-        if b_hold is not None and b_hold > 0.30:
+        if b_rest is not None and b_rest > 0.30:
             model_msgs.append(
-                f"**torDes is load-bearing** ({model_type.upper()}: "
-                f"dropping torDes increases hold RMSE by {100*b_hold:.0f}%). "
-                "The NN is learning the feed-forward error model — torDes is the primary signal."
+                f"**torEst is load-bearing** ({model_type.upper()}: "
+                f"dropping torEst increases rest RMSE by {100*b_rest:.0f}%). "
+                "The NN is learning the feed-forward error model — torEst is the primary signal."
             )
-        elif b_hold is not None:
+        elif b_rest is not None:
             model_msgs.append(
-                f"torDes drop has minor hold impact ({model_type.upper()}: "
-                f"{100*b_hold:+.0f}% on hold RMSE)."
+                f"torEst drop has minor rest impact ({model_type.upper()}: "
+                f"{100*b_rest:+.0f}% on rest RMSE)."
             )
 
         if c_osc is not None and c_osc > 0.30:
@@ -545,31 +544,31 @@ def thesis_recommendation(rows: dict[tuple[str, str], dict]) -> str:
         default="gru",
     )
     a_ref        = rows.get(("A", best_mt), {})
-    ref_hold_gru = a_ref.get("hold_rmse",    float("nan"))
+    ref_rest_gru = a_ref.get("rest_rmse",    float("nan"))
     ref_osc_gru  = a_ref.get("osc_rmse",     float("nan"))
 
-    b_hold = rows.get(("B", best_mt), {}).get("hold_rmse")
+    b_rest = rows.get(("B", best_mt), {}).get("rest_rmse")
     c_osc  = rows.get(("C", best_mt), {}).get("osc_rmse")
 
-    tordes_load = (b_hold is not None and not np.isnan(b_hold)
-                   and not np.isnan(ref_hold_gru)
-                   and (b_hold - ref_hold_gru) / max(ref_hold_gru, 1e-6) > 0.30)
+    torest_load = (b_rest is not None and not np.isnan(b_rest)
+                   and not np.isnan(ref_rest_gru)
+                   and (b_rest - ref_rest_gru) / max(ref_rest_gru, 1e-6) > 0.30)
     i_load      = (c_osc is not None  and not np.isnan(c_osc)
                    and not np.isnan(ref_osc_gru)
                    and (c_osc  - ref_osc_gru)  / max(ref_osc_gru, 1e-6)  > 0.30)
 
-    if tordes_load and i_load:
+    if torest_load and i_load:
         return (
-            "Both torDes and i are load-bearing: torDes drives hold-regime accuracy while i "
+            "Both torEst and i are load-bearing: torEst drives rest-regime accuracy while i "
             "drives oscillation-regime accuracy, indicating the model jointly acts as a "
             "feed-forward error compensator and a torque-from-current estimator. "
             "The thesis should present the NN as a multi-signal fusion model, not a "
             "single-mechanism predictor."
         )
-    elif tordes_load:
+    elif torest_load:
         return (
-            "torDes is the dominant signal: the feed-forward command carries the bulk of "
-            "hold-regime information, so the NN is primarily learning the error on top of "
+            "torEst is the dominant signal: the feed-forward command carries the bulk of "
+            "rest-regime information, so the NN is primarily learning the error on top of "
             "the open-loop command. "
             "The thesis should emphasize that the NN refines the feed-forward, with i "
             "as a secondary contributor that does not independently drive accuracy."
@@ -584,11 +583,11 @@ def thesis_recommendation(rows: dict[tuple[str, str], dict]) -> str:
         )
     else:
         return (
-            "Neither torDes nor i alone is strongly load-bearing: the model appears to "
+            "Neither torEst nor i alone is strongly load-bearing: the model appears to "
             "distribute its reliance across many features, suggesting the 8-feature "
             "proprioceptive subset is nearly equivalent. "
             "The thesis should note the robustness of the model to individual feature "
-            "removal and investigate whether further ablation (e.g., torEst) reveals "
+            "removal and investigate whether further ablation (e.g., torDes) reveals "
             "a single dominant signal."
         )
 
@@ -607,29 +606,35 @@ def write_markdown(rows: dict[tuple[str, str], dict], interp: str,
         "",
         "## Results table",
         "",
-        "| Config | Features dropped | MLP overall RMSE | MLP hold RMSE | MLP osc RMSE "
-        "| MLP ρ_A | GRU overall RMSE | GRU hold RMSE | GRU osc RMSE | GRU ρ_A "
-        "| WH overall RMSE | WH hold RMSE | WH osc RMSE | WH ρ_A |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "| Config | Features dropped | MLP overall RMSE | MLP rest RMSE | MLP osc RMSE "
+        "| MLP ρ_A | GRU overall RMSE | GRU rest RMSE | GRU osc RMSE | GRU ρ_A "
+        "| WH overall RMSE | WH rest RMSE | WH osc RMSE | WH ρ_A "
+        "| Ens overall RMSE | Ens rest RMSE | Ens osc RMSE | Ens ρ_A |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for cfg in ("A", "B", "C", "D"):
-        mlp = rows.get((cfg, "mlp"), {})
-        gru = rows.get((cfg, "gru"), {})
-        wh  = rows.get((cfg, "wh"),  {})
+        mlp = rows.get((cfg, "mlp"),      {})
+        gru = rows.get((cfg, "gru"),      {})
+        wh  = rows.get((cfg, "wh"),       {})
+        ens = rows.get((cfg, "ensemble"), {})
         lines.append(
             f"| {cfg} | {CONFIG_LABELS[cfg]} "
             f"| {_f(mlp.get('overall_rmse'))} "
-            f"| {_f(mlp.get('hold_rmse'))} "
+            f"| {_f(mlp.get('rest_rmse'))} "
             f"| {_f(mlp.get('osc_rmse'))} "
             f"| {_f(mlp.get('spearman_vs_A'), '.4f')} "
             f"| {_f(gru.get('overall_rmse'))} "
-            f"| {_f(gru.get('hold_rmse'))} "
+            f"| {_f(gru.get('rest_rmse'))} "
             f"| {_f(gru.get('osc_rmse'))} "
             f"| {_f(gru.get('spearman_vs_A'), '.4f')} "
             f"| {_f(wh.get('overall_rmse'))} "
-            f"| {_f(wh.get('hold_rmse'))} "
+            f"| {_f(wh.get('rest_rmse'))} "
             f"| {_f(wh.get('osc_rmse'))} "
-            f"| {_f(wh.get('spearman_vs_A'), '.4f')} |"
+            f"| {_f(wh.get('spearman_vs_A'), '.4f')} "
+            f"| {_f(ens.get('overall_rmse'))} "
+            f"| {_f(ens.get('rest_rmse'))} "
+            f"| {_f(ens.get('osc_rmse'))} "
+            f"| {_f(ens.get('spearman_vs_A'), '.4f')} |"
         )
     lines += [
         "",
@@ -662,18 +667,30 @@ def main():
     device = get_device()
     print(f"Device: {device}")
 
-    # Shared test-set ground truth (built once from base feature set)
-    print("\nBuilding shared test metadata …")
+    # Shared test-set ground truth — built with max_seq_len so all models align
+    max_seq_len = max(_get_seq_len(mt) for mt in ALL_MODELS)
+    print(f"\nBuilding shared test metadata (max_seq_len={max_seq_len}) …")
     (_, _, _, _, y_true_test, file_name_test,
-     _, _) = build_datasets_for(BASE_FEAT_COLS)
+     _, _) = build_datasets_for(BASE_FEAT_COLS, seq_len=max_seq_len)
 
-    print("\nLoading Config A (v1 baseline) …")
-    config_a = get_config_a(device, y_true_test, file_name_test)
+    print("\nLoading Config A (best models) …")
+    config_a = get_config_a(device, y_true_test, file_name_test, max_seq_len)
     ref_preds = {mt: config_a[mt]["y_pred"] for mt in config_a}
 
-    rows: dict[tuple[str, str], dict] = {}
+    rows:    dict[tuple[str, str], dict]       = {}
+    y_preds: dict[tuple[str, str], np.ndarray] = {}
     for mt, m in config_a.items():
-        rows[("A", mt)] = m["metrics"]
+        rows[("A", mt)]    = m["metrics"]
+        y_preds[("A", mt)] = m["y_pred"]
+
+    # Config A ensemble
+    ens_a = np.mean([y_preds[("A", mt)] for mt in ALL_MODELS], axis=0)
+    m_ens = compute_metrics(y_true_test, ens_a, file_name_test)
+    m_ens["spearman_vs_A"] = 1.0
+    rows[("A", "ensemble")]    = m_ens
+    y_preds[("A", "ensemble")] = ens_a
+    print(f"  Config A Ensemble: RMSE={m_ens['overall_rmse']:.4f} Nm  "
+          f"Rest={m_ens['rest_rmse']:.2f}  Osc={m_ens['osc_rmse']:.2f}")
 
     histories: dict[tuple[str, str], list] = {}
 
@@ -683,11 +700,15 @@ def main():
         print(f"  Config {cfg}  —  drop: {CONFIG_LABELS[cfg]}")
         print(f"  Features ({len(feat_cols)}): {feat_cols}")
 
-        print("  Building datasets …")
-        (train_ds, val_ds, _, X_test_windows, _, _,
-         _, scaler_y) = build_datasets_for(feat_cols)
-
         for model_type in ALL_MODELS:
+            scaler_type = _get_scaler(model_type)
+            seq_len     = _get_seq_len(model_type)
+            (train_ds, val_ds, _, _, _, _,
+             scaler_X, scaler_y) = build_datasets_for(feat_cols, seq_len=seq_len,
+                                                      scaler_type=scaler_type)
+            X_test_windows = _build_aligned_test_windows(
+                feat_cols, scaler_X, seq_len, max_seq_len)
+
             ckpt_path = CKPT_DIR / f"{cfg}_{model_type}.pt"
             hist_path = OUT_DIR / f"ablation_{cfg}_{model_type}_history.csv"
 
@@ -713,21 +734,34 @@ def main():
             metrics = compute_metrics(
                 y_true_test, y_pred, file_name_test,
                 ref_pred=ref_preds.get(model_type))
-            rows[(cfg, model_type)] = metrics
+            rows[(cfg, model_type)]    = metrics
+            y_preds[(cfg, model_type)] = y_pred
 
             print(f"  {model_type.upper()} Config {cfg}: "
                   f"RMSE={metrics['overall_rmse']:.2f}  "
-                  f"Hold={metrics['hold_rmse']:.2f}  "
+                  f"Rest={metrics['rest_rmse']:.2f}  "
                   f"Osc={metrics['osc_rmse']:.2f}  "
                   f"ρ_A={metrics['spearman_vs_A']:.4f}")
 
+        # Ensemble for this config
+        ens_pred = np.mean([y_preds[(cfg, mt)] for mt in ALL_MODELS], axis=0)
+        m_ens = compute_metrics(y_true_test, ens_pred, file_name_test,
+                                ref_pred=y_preds.get(("A", "ensemble")))
+        rows[(cfg, "ensemble")]    = m_ens
+        y_preds[(cfg, "ensemble")] = ens_pred
+        print(f"  Ensemble Config {cfg}: "
+              f"RMSE={m_ens['overall_rmse']:.2f}  "
+              f"Rest={m_ens['rest_rmse']:.2f}  "
+              f"Osc={m_ens['osc_rmse']:.2f}  "
+              f"ρ_A={m_ens['spearman_vs_A']:.4f}")
+
     # ── Console summary ───────────────────────────────────────────────────────
-    print(f"\n{'═'*95}")
-    print(f"  {'':3s}  {'Model':5s}  {'RMSE':8s}  {'Hold':8s}  "
-          f"{'Osc':8s}  {'Trans':8s}  {'Rest':8s}  {'ρ_A':8s}")
-    print(f"{'─'*95}")
+    print(f"\n{'═'*87}")
+    print(f"  {'':3s}  {'Model':5s}  {'RMSE':8s}  {'Rest':8s}  "
+          f"{'Osc':8s}  {'Trans':8s}  {'ρ_A':8s}")
+    print(f"{'─'*87}")
     for cfg in ("A", "B", "C", "D"):
-        for mt in ALL_MODELS:
+        for mt in (*ALL_MODELS, "ensemble"):
             m = rows.get((cfg, mt))
             if m is None:
                 continue
@@ -736,10 +770,9 @@ def main():
             rho = m.get("spearman_vs_A")
             rho_s = f"{rho:8.4f}" if rho is not None else "      —  "
             print(f"  {cfg}    {mt:5s}  "
-                  f"{_f(m['overall_rmse'])}  {_f(m['hold_rmse'])}  "
-                  f"{_f(m['osc_rmse'])}  {_f(m['trans_rmse'])}  "
-                  f"{_f(m['rest_rmse'])}  {rho_s}")
-    print(f"{'═'*95}")
+                  f"{_f(m['overall_rmse'])}  {_f(m['rest_rmse'])}  "
+                  f"{_f(m['osc_rmse'])}  {_f(m['trans_rmse'])}  {rho_s}")
+    print(f"{'═'*87}")
 
     # ── Plots ─────────────────────────────────────────────────────────────────
     plot_training_curves(histories, OUT_DIR / "ablations_training_curves.png")
@@ -763,23 +796,23 @@ def main():
         if not a:
             return f"{mt.upper()} results: checkpoint not found.\n"
         return (
-            f"{mt.upper()} results (RMSE / hold / osc):\n"
+            f"{mt.upper()} results (RMSE / rest / osc):\n"
             f"  Config A (baseline):        {_r(a,'overall_rmse')} / "
-            f"{_r(a,'hold_rmse')} / {_r(a,'osc_rmse')}\n"
-            f"  Config B (no torDes):       {_r(b,'overall_rmse')} / "
-            f"{_r(b,'hold_rmse')} / {_r(b,'osc_rmse')}\n"
+            f"{_r(a,'rest_rmse')} / {_r(a,'osc_rmse')}\n"
+            f"  Config B (no torEst):       {_r(b,'overall_rmse')} / "
+            f"{_r(b,'rest_rmse')} / {_r(b,'osc_rmse')}\n"
             f"  Config C (no i):            {_r(c,'overall_rmse')} / "
-            f"{_r(c,'hold_rmse')} / {_r(c,'osc_rmse')}\n"
-            f"  Config D (no torDes, no i): {_r(d,'overall_rmse')} / "
-            f"{_r(d,'hold_rmse')} / {_r(d,'osc_rmse')}\n"
+            f"{_r(c,'rest_rmse')} / {_r(c,'osc_rmse')}\n"
+            f"  Config D (no torEst, no i): {_r(d,'overall_rmse')} / "
+            f"{_r(d,'rest_rmse')} / {_r(d,'osc_rmse')}\n"
         )
 
-    model_blocks = "\n".join(_model_block(mt) for mt in ALL_MODELS)
+    model_blocks = "\n".join(_model_block(mt) for mt in (*ALL_MODELS, "ensemble"))
     block = (
         f"\n{'='*72}\n"
-        f"[Prompt 4 — Feature ablation (torDes, i)]\n"
+        f"[Prompt 4 — Feature ablation (torEst, i)]\n"
         f"{'='*72}\n"
-        f"Purpose: Identify which features (torDes, i) MLP/GRU/WH actually rely on "
+        f"Purpose: Identify which features (torEst, i) MLP/GRU/WH actually rely on "
         f"by dropping them one at a time and measuring regime-specific RMSE degradation.\n\n"
         f"{model_blocks}\n"
         f"{interp}\n\n"
